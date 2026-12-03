@@ -1,5 +1,13 @@
 module Rfm9X {
     module ManagerCfg {
+        @ Library-wide default for the FREQUENCY_HZ parameter, used only
+        @ until a deployment loads a stored/commanded value. Not a
+        @ recommendation for any particular board -- 434 MHz is simply a
+        @ commonly-available ISM band shared across SX1276/8 variants.
+        @ Override this per project to match the installed radio's actual
+        @ band (e.g. 915000000 for a 900 MHz RFM9X/RFM95W).
+        constant DEFAULT_FREQUENCY_HZ = 434000000
+
         @ Bound on time spent waiting for TxDone after requesting TX mode, in
         @ milliseconds. LoRa time-on-air grows sharply with spreading factor
         @ and shrinks with bandwidth (datasheet section 4.1.1); this default

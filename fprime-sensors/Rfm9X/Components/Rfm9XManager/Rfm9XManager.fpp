@@ -159,8 +159,11 @@ module Rfm9X {
         param CODING_RATE: CodingRate default CodingRate.CR_4_5 id 2
 
         @ RF carrier frequency in Hz. The deployment must select a frequency
-        @ compatible with its hardware and operating region.
-        param FREQUENCY_HZ: U32 default 434000000 id 3
+        @ compatible with its hardware and operating region. The default is
+        @ a project-overridable library constant (ManagerCfg.DEFAULT_FREQUENCY_HZ)
+        @ rather than a literal, so a project can match its installed radio's
+        @ band without needing a stored parameter or a test-only component.
+        param FREQUENCY_HZ: U32 default ManagerCfg.DEFAULT_FREQUENCY_HZ id 3
 
         @ HCW transmitter power configuration, including PA boost when needed.
         param TX_POWER: Rfm9XTxPower default Rfm9XTxPower.DBM_13 id 4
