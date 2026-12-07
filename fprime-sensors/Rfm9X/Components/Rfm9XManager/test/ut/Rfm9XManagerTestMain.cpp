@@ -84,6 +84,11 @@ TEST(Nominal, ConfigureTickConversion) {
     tester.test_configure_tick_conversion();
 }
 
+TEST(OffNominal, ConfigureZeroTickPeriod) {
+    Rfm9X::Rfm9XManagerTester tester;
+    tester.test_configure_zero_tick_period();
+}
+
 TEST(Nominal, BandwidthUpdateReconfigure) {
     Rfm9X::Rfm9XManagerTester tester;
     tester.test_bandwidth_update_reconfigure();

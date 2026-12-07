@@ -86,6 +86,9 @@ class Rfm9XManagerTester : public Rfm9XManagerGTestBase {
     //! counts at a non-1ms tick period, rounding up
     void test_configure_tick_conversion();
 
+    //! A zero tick period is rejected as a deployment configuration error
+    void test_configure_zero_tick_period();
+
     //! A live BANDWIDTH parameter update schedules and completes reconfiguration
     void test_bandwidth_update_reconfigure();
 

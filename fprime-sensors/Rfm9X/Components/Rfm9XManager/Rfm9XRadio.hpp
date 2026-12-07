@@ -122,6 +122,7 @@ constexpr FwSizeType MAX_PACKET_PAYLOAD = Rfm9X::ManagerCfg::MAX_PAYLOAD_LENGTH;
 static_assert(MAX_PACKET_PAYLOAD <= 255, "RegPayloadLength/RX_NB_BYTES are one byte wide");
 //! Frf register step size: 32 MHz crystal / 2^19 (datasheet section 6.4, RegFrLsb)
 constexpr U32 CRYSTAL_HZ = 32000000;
+static_assert(CRYSTAL_HZ != 0, "Crystal frequency must be nonzero");
 constexpr U32 FRF_DIVISOR = 524288;  //!< 2^19
 
 //! Fixed preamble length (symbols) programmed into RegPreambleMsb/Lsb.
@@ -135,10 +136,15 @@ constexpr U16 FIXED_PREAMBLE_LENGTH = 8;
 inline bool getSpreadingFactorReg(const SpreadingFactor& value, U8& reg) {
     switch (value) {
         case SpreadingFactor::SF7:
+            // fall through
         case SpreadingFactor::SF8:
+            // fall through
         case SpreadingFactor::SF9:
+            // fall through
         case SpreadingFactor::SF10:
+            // fall through
         case SpreadingFactor::SF11:
+            // fall through
         case SpreadingFactor::SF12:
             reg = static_cast<U8>(value.e);
             return true;
@@ -181,8 +187,11 @@ inline bool getBandwidthReg(const Bandwidth& value, U8& reg) {
 inline bool getCodingRateReg(const CodingRate& value, U8& reg) {
     switch (value) {
         case CodingRate::CR_4_5:
+            // fall through
         case CodingRate::CR_4_6:
+            // fall through
         case CodingRate::CR_4_7:
+            // fall through
         case CodingRate::CR_4_8:
             reg = static_cast<U8>(static_cast<U8>(value.e) << 1);
             return true;

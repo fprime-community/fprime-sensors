@@ -631,6 +631,10 @@ void Rfm9XManagerTester ::test_configure_tick_conversion() {
     ASSERT_EQ(expectedTicks(Rfm9X::ManagerCfg::RESET_HOLD_MS), 1u);  // 1 ms at 10 ms/tick -> 1 tick, not 0
 }
 
+void Rfm9XManagerTester ::test_configure_zero_tick_period() {
+    ASSERT_DEATH_IF_SUPPORTED(this->component.configure(0), "Assert:");
+}
+
 void Rfm9XManagerTester ::test_bandwidth_update_reconfigure() {
     this->makeReady();
 

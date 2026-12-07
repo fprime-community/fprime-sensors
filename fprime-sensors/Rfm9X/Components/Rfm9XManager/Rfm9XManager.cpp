@@ -22,6 +22,7 @@ constexpr FwSizeType Rfm9XManager::CONFIG_TABLE_SIZE;
 namespace {
 //! Round ms up to the nearest whole tick at `tickPeriodMs` per tick
 U32 msToTicks(U32 ms, U32 tickPeriodMs) {
+    FW_ASSERT(tickPeriodMs > 0, static_cast<FwAssertArgType>(tickPeriodMs));
     return (ms + tickPeriodMs - 1) / tickPeriodMs;
 }
 }  // namespace
@@ -615,7 +616,9 @@ void Rfm9XManager ::reportRadioState() {
     Rfm9XRadioState state = Rfm9XRadioState::NOT_STARTED;
     switch (this->m_state) {
         case RESET_ASSERT:
+            // fall through
         case RESET_HOLD:
+            // fall through
         case RESET_SETTLE:
             state = Rfm9XRadioState::RESETTING;
             break;
