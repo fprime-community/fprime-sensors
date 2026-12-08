@@ -4,45 +4,51 @@
 
 `RpiCameraManager` captures still images from a Raspberry Pi camera (CSI
 camera modules such as the Camera Module 3 / IMX708) on Linux. Each
-`TAKE_IMAGE` command captures one frame and writes it to a file as a JPEG.
+`TAKE_IMAGE` command captures one frame, encodes it as a JPEG and emits it
+as an F Prime data product. The component writes no file: storing,
+cataloguing and downlinking the product is the work of the standard data
+product services (`Svc.DpManager`, `Svc.BufferAccumulator`, `Svc.DpWriter`,
+`Svc.DpCatalog`).
 
 The camera is driven through the libcamera library and the frame is encoded
 with libjpeg, both called in-process. The component runs no command-line
 tool (`rpicam-still`, `libcamera-still`) and does not use OpenCV.
 
-Out of scope: video, raw (DNG) capture, autofocus control, more than one
-camera (the first camera libcamera lists is used), and downlink of the file
-(use a file downlink service such as `Svc.FileDownlink` or CFDP).
+Out of scope: video, raw (DNG) capture, autofocus control, and more than one
+camera (the first camera libcamera lists is used).
 
 | File | Responsibility |
 | --- | --- |
-| `RpiCameraManager.fpp` | Command, parameters, events, telemetry, ports |
-| `RpiCameraManager.cpp` | Capture sequence, parameter checks, image file, F Prime handlers |
-| `Camera.hpp` | `Camera` and `ImageSink` interfaces between the component and the camera library |
+| `RpiCameraManager.fpp` | Command, parameters, events, telemetry, ports, data product |
+| `RpiCameraManager.cpp` | Capture sequence, parameter checks, container, F Prime handlers |
+| `Camera.hpp` | `Camera` interface between the component and the camera library |
 | `LibcameraCamera.cpp` | `Camera` on libcamera and libjpeg (the only file that includes them) |
 | `NoCamera.cpp` | `Camera` of a build without libcamera: lists no camera |
+| `../../Subtopology` | Subtopology with the camera; optional data product buffer configuration |
 
 ## 2. Requirements
 
 | ID | Requirement | Rationale | Verification |
 | --- | --- | --- | --- |
-| RPICAM-001 | On `TAKE_IMAGE` the component shall capture one frame from the camera and write it as a baseline JPEG to the file the command names, replacing an existing file. | The purpose of the component. | Unit test, hardware test |
+| RPICAM-001 | On `TAKE_IMAGE` the component shall capture one frame from the camera, encode it as a baseline JPEG and send it as one data product container. | The purpose of the component. An image is data handled by the data product services, not a file the component names. | Unit test, hardware test |
 | RPICAM-002 | The component shall use the camera through a library interface in its own process; it shall start no other program and shall not use OpenCV. | Starting programs is unbounded in time and memory and hides errors; OpenCV is a large dependency. | Inspection, hardware test |
-| RPICAM-003 | Image width, image height, JPEG quality, exposure time, analog gain, brightness, contrast, saturation, sharpness, the number of settle frames and the frame timeout shall be parameters, read at the start of every capture. | Camera properties are set in operation, without a new build or a restart. | Unit test, hardware test |
-| RPICAM-004 | A capture shall fail with reason `INVALID_SETTING`, without using the camera or creating a file, when a parameter is outside the range of section 4; an `InvalidSetting` event shall name each such parameter. | A value from the ground is not trusted; the operator learns which value to correct. | Unit test |
-| RPICAM-005 | A capture shall fail with reason `NO_CAMERA` when the camera library lists no camera. | A detached camera is the most likely fault and is told apart from other faults. | Unit test, hardware test |
-| RPICAM-006 | A capture shall fail with reason `CAMERA_ERROR`, the step and the library return code when a camera or JPEG library call fails or the frame is in error or incomplete. | The step and code locate the fault. | Unit test |
+| RPICAM-003 | Image width, image height, JPEG quality, exposure time, analog gain, brightness, contrast, saturation, sharpness, the number of settle frames, the frame timeout and the image size limit shall be parameters, read at the start of every capture. | Camera properties are set in operation, without a new build or a restart. | Unit test, hardware test |
+| RPICAM-004 | A capture shall fail with reason `INVALID_SETTING`, without using the camera or requesting a container, when a parameter is outside the range of section 4; an `InvalidSetting` event shall name each such parameter. | A value from the ground is not trusted; the operator learns which value to correct. | Unit test, hardware test |
+| RPICAM-005 | A capture shall fail with reason `NO_CAMERA` when the camera library lists no camera. | A detached camera is the most likely fault and is told apart from other faults. | Unit test |
+| RPICAM-006 | A capture shall fail with reason `CAMERA_ERROR`, the step and the library return code when a camera or JPEG library call fails or the frame is in error or incomplete. | The step and code locate the fault. | Unit test, hardware test |
 | RPICAM-007 | A capture shall fail with reason `TIMEOUT` when the kept frame has not arrived within `FRAME_TIMEOUT` milliseconds of the start of the stream. | A camera that delivers no frame must not hold the component. | Unit test |
-| RPICAM-008 | A capture shall fail with reason `FILE_ERROR`, the step and the `Os::File` status when the image file cannot be opened or written. | Storage faults (bad path, no permission, no space) are told apart from camera faults. | Unit test, hardware test |
-| RPICAM-009 | A failed capture shall leave no image file from that capture. | A partial JPEG must not be taken for an image. | Unit test, hardware test |
+| RPICAM-008 | A capture shall fail with reason `NO_CONTAINER` when no container of the requested size is obtained. | The buffers of the data product services are a fixed pool; an empty pool is told apart from camera faults. | Unit test, hardware test |
+| RPICAM-009 | A capture shall fail with reason `IMAGE_TOO_LARGE` when the JPEG does not fit the container; the encoder shall write nothing outside the container. | The size of a JPEG is known only after it is encoded. | Unit test, hardware test |
 | RPICAM-010 | While a capture is in progress a further `TAKE_IMAGE` shall be refused with reason `BUSY` and an `EXECUTION_ERROR` response, without disturbing the capture in progress. | There is one camera; queuing captures would use stale parameters and an unbounded queue. | Unit test |
-| RPICAM-011 | Every `TAKE_IMAGE` shall receive exactly one command response: `OK` after the file is written, else `EXECUTION_ERROR`. | Sequences wait on the response. | Unit test |
+| RPICAM-011 | Every `TAKE_IMAGE` shall receive exactly one command response: `OK` after the product is sent, else `EXECUTION_ERROR`. | Sequences wait on the response. | Unit test |
 | RPICAM-012 | The camera shall be stopped and released at the end of every capture that used it, on success and on failure, and the next capture shall not depend on the result of the last. | The camera is free for other users between captures, and a fault does not persist. | Unit test, hardware test |
-| RPICAM-013 | The component shall emit `CaptureStarted` when a capture is accepted, `ImageCaptured` (file, width, height, size) on success and `CaptureFailed` (reason, step, code) on failure. | Operators see the result of every command. | Unit test |
+| RPICAM-013 | The component shall emit `CaptureStarted` when a capture is accepted, `ImageCaptured` (width, height, size) on success and `CaptureFailed` (reason, step, code) on failure. | Operators see the result of every command. | Unit test |
 | RPICAM-014 | The component shall report the number of images captured, the number of failed commands and the size of the last image as telemetry, each at start and on change. | Trending without events. | Unit test |
 | RPICAM-015 | The component shall answer health pings between captures. | A stuck capture is detected by `Svc.Health`. | Unit test |
-| RPICAM-016 | Memory used for the image shall be bounded and independent of the JPEG size: the JPEG is written to the file in chunks of 64 KiB. | No worst-case JPEG buffer is needed for large images (a 4608 x 2592 image is several megabytes). | Inspection, hardware test |
+| RPICAM-016 | The JPEG shall be encoded directly into the container. The component shall hold no image-sized memory of its own and shall make no image-sized copy. | A 4608 x 2592 JPEG is several megabytes; a second buffer and a copy of that size per image serve no purpose. | Inspection, unit test |
 | RPICAM-017 | A build without the camera libraries shall be possible; its captures fail with `NO_CAMERA`. | Development hosts and CI have no libcamera. | Unit test (built this way) |
+| RPICAM-018 | A container that was obtained and is not sent shall be returned exactly once, unchanged, to the buffer manager; a container that is sent shall not be returned by the component. | A buffer that is not returned is lost to the pool until restart. | Unit test, hardware test |
+| RPICAM-019 | The container shall hold, in this order, an `ImageInfoRecord` (width, height, quality, exposure time, analog gain) and a `JpegRecord` (the JPEG), byte for byte as the generated record functions write them. | The product is decoded by standard data product tools with the dictionary. | Unit test, hardware test |
 
 ## 3. Design
 
@@ -58,18 +64,17 @@ sequenceDiagram
     participant C as RpiCameraManager (caller thread)
     participant T as RpiCameraManager (own thread)
     participant L as Camera (libcamera, libjpeg)
-    participant F as Os::File
-    G->>C: TAKE_IMAGE(fileName)
+    participant D as DpManager
+    G->>C: TAKE_IMAGE
     Note over C: guarded: busy? refuse : set busy
     C-->>G: CaptureStarted
     C->>T: capture (internal port)
     T->>T: read and check parameters
     T->>L: detect, open, configure, start, waitFrame
-    T->>F: open
-    T->>L: encode
-    L->>F: write (64 KiB chunks)
-    T->>F: flush, close
+    T->>D: productGetOut (container for the size limit)
+    T->>L: encode (into the container)
     T->>L: stop, close
+    T->>D: productSendOut (container cut to the JPEG)
     T-->>G: ImageCaptured / CaptureFailed, telemetry, command response
 ```
 
@@ -85,12 +90,65 @@ sequenceDiagram
   capture itself runs without it.
 - The steps run in the order of the `FailStep` enumeration. The first
   failing step ends the capture; `stop` and `close` are then still called
-  on the camera, and an image file already created is removed.
-- The image file is opened only after the frame is in hand, so camera
-  failures create no file.
+  on the camera.
+- The container is requested only after the frame is in hand, so camera
+  failures take no buffer from the pool.
 - The camera is open only during a capture.
 
-### 3.2 Camera interface
+### 3.2 Data product
+
+One container, `Image`, with two records:
+
+| Record | Type | Content |
+| --- | --- | --- |
+| `ImageInfoRecord` | `ImageInfo` | width, height, JPEG quality, `EXPOSURE_TIME` and `ANALOG_GAIN` of the capture (0: chosen by the camera) |
+| `JpegRecord` | `U8` array | the JPEG |
+
+The time tag of the container is the time the product is sent.
+
+**Container size.** The size of a JPEG is known only after it is encoded,
+and the container must be requested before. The component requests room for
+`IMAGE_SIZE_LIMIT` bytes of JPEG; with the parameter at 0 the limit is
+`IMAGE_WIDTH x IMAGE_HEIGHT / 2 + 65536` bytes (half a byte per pixel, about
+twice what quality 90 needs on the Camera Module 3). A JPEG larger than the
+room in the container fails the capture with `IMAGE_TOO_LARGE`: the encoder
+stops at the end of the container. After encoding, the data size is set to
+what was used and the buffer is cut to the packet, so the file `DpWriter`
+writes has the size of the image, not of the limit.
+
+**Non-standard record serialization.** The generated function
+`serializeRecord_JpegRecord(array, size)` copies the array into the
+container. Using it would need the JPEG in a second image-sized memory
+first, held by the component for nothing else, and one copy of megabytes per
+image. The component instead:
+
+1. has libjpeg encode straight into the container, at the offset the
+   standard function would have copied the JPEG to;
+2. writes `ImageInfoRecord` with the generated function;
+3. writes the header of `JpegRecord` (record id, element count) by hand in
+   front of the JPEG, and sets the data size of the container.
+
+```text
+data area: | id | ImageInfo | id | count | JPEG ... |
+           |<- ImageInfoRecord ->|<---- JpegRecord ---->|
+```
+
+The bytes are those the generated functions produce; only the order of
+writing differs. This depends on `ImageInfoRecord` being first and of fixed
+size, and on the record header layout of the generated code (`FwDpIdType`
+id, count as `FwSizeStoreType`). The unit test `ContainerLayout` fills a
+second container with the generated functions and compares the two byte for
+byte, so a change of that layout in F Prime fails the test.
+
+**Buffer ownership.**
+
+| Outcome | Buffer |
+| --- | --- |
+| Product sent | Passed on through `productSendOut`; returned to the buffer manager by the data product services |
+| Failure after the container was obtained (`IMAGE_TOO_LARGE`, encoder failure, buffer with no room) | Returned by the component through `containerReturnOut`, with the size and context it was handed out with |
+| Failure before (`NO_CONTAINER` and all camera steps) | None was taken |
+
+### 3.3 Camera interface
 
 `Camera` (`Camera.hpp`) separates the component from the camera library.
 The topology hands the component one `Camera` with
@@ -109,21 +167,27 @@ build without libcamera. Unit tests hand in a scripted substitute.
   and later ignore the value otherwise). A value that
   means "unchanged" (see section 4) is not sent. A control the camera does
   not have is refused (`CAMERA_ERROR` at `START`, `-ENOTSUP`);
-- discards `SETTLE_FRAMES` frames, keeps the next, and limits the wait
-  with a monotonic clock;
+- discards `SETTLE_FRAMES` frames and keeps the next. The frames arrive on
+  a libcamera thread; the state shared with it is under an `Os::Mutex`, and
+  the component thread polls it with `Os::Task::delay` until the frame is
+  there or `FRAME_TIMEOUT` has passed;
 - maps the frame's planes read-only, checks every plane against the mapped
-  size, and compresses with libjpeg (`jpeg_write_raw_data`, 4:2:0). libjpeg
-  errors return through `setjmp`/`longjmp` as a code, never `exit`;
-- hands the JPEG to an `ImageSink` in 64 KiB chunks from a buffer owned by
-  the object. The component's sink writes each chunk to the file.
+  size, and compresses with libjpeg (`jpeg_write_raw_data`, 4:2:0) into the
+  memory it is given, through a destination manager that ends the
+  compression when that memory is full (`TOO_LARGE`). libjpeg
+  errors return through `setjmp`/`longjmp` as a code, never `exit`.
 
-libcamera requires C++17, uses the standard library and allocates
-internally; this is confined to `LibcameraCamera.cpp`, which is compiled
-with `-std=c++17`. The component itself is C++14 and allocates nothing.
-libcamera allocates frame buffers at `start` of every capture and frees
-them at `stop`.
+**Standard library types.** libcamera's interface is C++17 and is expressed
+in standard library types: it returns the camera as `std::shared_ptr`,
+requests and the configuration as `std::unique_ptr`, and buffers as
+`std::vector`. Calling it without them is not possible. They are confined to
+`LibcameraCamera.cpp`, which is compiled with `-std=c++17`; the component,
+the model and `Camera.hpp` are C++14 and use none. Locking and waiting use
+the F Prime `Os` layer. libcamera also allocates and starts threads
+internally, at `open` and `start` of every capture, and frees and joins them
+at `stop` and `close`.
 
-### 3.3 Build
+### 3.4 Build
 
 `RPICAMERA_BACKEND` (CMake cache): `AUTO` (default) uses libcamera when
 `libcamera` and `libjpeg` development files are found, else builds
@@ -133,26 +197,86 @@ builds `NoCamera`. `RPICAMERA_SYSROOT` names a directory with the unpacked
 has neither installed. On Raspberry Pi OS:
 `sudo apt install libcamera-dev libjpeg62-turbo-dev`.
 
-### 3.4 Topology
+### 3.5 Subtopology
+
+`RpiCamera.Subtopology` (`RpiCamera/Subtopology`) holds the camera instance
+`RpiCamera.rpiCameraManager` and nothing else. It holds no `DpManager`, no
+`DpWriter` and no `BufferAccumulator`: a deployment has one set of data
+product services, the standard `Svc/Subtopologies/DataProducts`, and the
+camera uses it.
+
+```mermaid
+flowchart LR
+    subgraph RpiCamera.Subtopology
+        CAM[rpiCameraManager]
+    end
+    subgraph DataProducts.Subtopology
+        MGR[dpMgr] --> ACC[dpBufferAccumulator<br/>DRAIN]
+        ACC --> WR[dpWriter]
+        WR -.return.-> ACC
+        ACC -.return.-> BM[dpBufferManager]
+        MGR <--> BM
+        WR --> CAT[dpCat]
+    end
+    CAM -- productGetOut --> MGR
+    CAM -- productSendOut --> MGR
+    CAM -. containerReturnOut .-> BM
+```
+
+In the deployment topology:
 
 ```fpp
-instance rpiCamera: RpiCamera.RpiCameraManager base id 0x10008000 \
-  queue size 5 stack size 1048576 priority 30 \
-{
-  phase Fpp.ToCpp.Phases.configComponents """
-  rpiCamera.configure(RpiCamera::getCamera());
-  """
+instance RpiCamera.Subtopology
+instance DataProducts.Subtopology
+
+connections Camera {
+  RpiCamera.Subtopology.productGetOut -> DataProducts.Subtopology.productGetIn
+  RpiCamera.Subtopology.productSendOut -> DataProducts.Subtopology.productSendIn
+  RpiCamera.Subtopology.containerReturnOut -> DataProducts.dpBufferManager.bufferSendIn
 }
 ```
 
-- Connect commands, events, telemetry, parameters, time and health.
-- The component thread does not answer a ping during a capture. Set the
-  `Svc.Health` limits of the instance above the longest capture:
-  `FRAME_TIMEOUT` plus about 2 s for start, encoding and the file.
+and in its `TopologyDefs.hpp` include
+`fprime-sensors/RpiCamera/Subtopology/SubtopologyTopologyDefs.hpp` and
+`fprime-sensors/RpiCamera/Subtopology/PingEntries.hpp`. Commands, events,
+telemetry, parameters, time and health are connected by the deployment's
+pattern connections.
+
+- No image-sized copy is made on the way: `DpManager` and
+  `BufferAccumulator` pass the `Fw::Buffer` on, and `DpWriter` writes the
+  file from it.
+- The accumulator is in `DRAIN` by default (products go straight to
+  `DpWriter`). Commanded to `ACCUMULATE` it holds products, each keeping
+  its buffer, until drained; captures then fail with `NO_CONTAINER` once
+  the pool is empty.
+- `RpiCameraConfig/RpiCameraSubtopologyConfig.fpp` holds the base id, queue
+  size, stack size and priority of the instance; a project overrides it as
+  it does any configuration.
+- `PingEntries.hpp`: the component thread does not answer a ping during a
+  capture. The limits (20 and 30 ping periods) suit the default
+  `FRAME_TIMEOUT` of 10 s at 1 Hz; raise them with a longer timeout.
 - The process needs access to the camera devices (group `video` on
   Raspberry Pi OS).
-- The command string argument is limited by `FW_CMD_STRING_MAX_SIZE` of
-  the project (40 characters by default); raise it for longer paths.
+
+**Buffer configuration.** The buffer manager of the standard subtopology
+has one bin (`DataProductsConfig.BuffMgr.dpBufferStoreSize` x
+`dpBufferStoreCount`), and its default buffer of 10000 bytes holds no
+image. `Subtopology/DataProductsConfig` is a configuration override of the
+standard subtopology with that bin at 4 buffers of 8 MiB (32 MiB taken at
+start), enough for the automatic limit of a 4608 x 2592 image. It is not
+applied by default, because the configuration of the data product services
+belongs to the project. A project either adds
+
+```cmake
+add_fprime_subdirectory("<fprime-sensors>/RpiCamera/Subtopology/DataProductsConfig")
+```
+
+before its deployment, or sets the two constants in its own
+`DataProductsConfig.fpp`. Size the buffer for the largest image the
+deployment takes: `IMAGE_SIZE_LIMIT` (or the automatic limit) plus the record
+and container overhead (less than 256 bytes). Because there is one bin, a 640 x 480
+image takes a buffer as large as a full-resolution one until it is written;
+bins per image size need a change to the standard subtopology.
 
 ## 4. Interface
 
@@ -160,7 +284,7 @@ instance rpiCamera: RpiCamera.RpiCameraManager base id 0x10008000 \
 
 | Command | Argument | Description |
 | --- | --- | --- |
-| `TAKE_IMAGE` | `fileName`: string | Capture one image and write it to `fileName` as a JPEG. An existing file is replaced. |
+| `TAKE_IMAGE` | none | Capture one image and emit it as a data product. |
 
 ### 4.2 Parameters
 
@@ -179,6 +303,7 @@ Read at the start of each capture; a change applies to the next capture.
 | `SHARPNESS` | F32 | 1.0 | 0.0 to 16.0 | 1.0: normal. |
 | `SETTLE_FRAMES` | U32 | 10 | any | Frames discarded before the kept one. |
 | `FRAME_TIMEOUT` | U32 | 10000 | 1 to 60000 | Milliseconds to wait for the kept frame. |
+| `IMAGE_SIZE_LIMIT` | U32 | 0 | 0, or 1024 to 67108864 | Largest JPEG in bytes the container is requested for; 0: `IMAGE_WIDTH x IMAGE_HEIGHT / 2 + 65536`. |
 
 The ranges are those of the libcamera controls and of JPEG. The camera may
 narrow them (for example the largest gain or exposure of a sensor); a value
@@ -190,22 +315,21 @@ exposure is off and few settle frames are needed.
 
 | Event | Severity | Arguments | When |
 | --- | --- | --- | --- |
-| `CaptureStarted` | activity low | fileName | `TAKE_IMAGE` accepted |
-| `ImageCaptured` | activity high | fileName, width, height, size | File written |
+| `CaptureStarted` | activity low | none | `TAKE_IMAGE` accepted |
+| `ImageCaptured` | activity high | width, height, size | Product sent |
 | `CaptureFailed` | warning high | reason, step, code | `TAKE_IMAGE` failed |
 | `InvalidSetting` | warning low | setting | A parameter is outside its range (before `CaptureFailed`) |
 
 `code` is the negative `errno` of the failing libcamera call, the libjpeg
-message code at `ENCODE`, the `Os::File::Status` at `FILE_OPEN` and
-`FILE_WRITE`, else 0.
+message code at `ENCODE`, else 0.
 
 ### 4.4 Telemetry
 
 | Channel | Type | Meaning |
 | --- | --- | --- |
-| `ImagesCaptured` | U32 | Images captured and written since start |
+| `ImagesCaptured` | U32 | Images captured and sent as data products since start |
 | `CaptureFailures` | U32 | `TAKE_IMAGE` commands that failed since start, refused ones included |
-| `LastImageSize` | FwSizeType | Size of the last image file in bytes |
+| `LastImageSize` | FwSizeType | Size of the last JPEG in bytes |
 
 ### 4.5 Ports
 
@@ -213,25 +337,35 @@ message code at `ENCODE`, the `Os::File::Status` at `FILE_OPEN` and
 | --- | --- | --- | --- |
 | `pingIn` | async input | `Svc.Ping` | Health ping |
 | `pingOut` | output | `Svc.Ping` | Health ping reply |
+| `productGetOut` | product get | `Fw.DpGet` | Requests the container |
+| `productSendOut` | product send | `Fw.DpSend` | Sends the filled container |
+| `containerReturnOut` | output | `Fw.BufferSend` | Returns the buffer of a container that is not sent |
 | `capture` | internal | | One capture, on the component thread |
 
 Plus the standard command, event, telemetry, parameter and time ports.
 
+### 4.6 Data product
+
+See section 3.2.
+
 ## 5. Failure handling
 
-| Condition | Reason | Step | File left |
+| Condition | Reason | Step | Container |
 | --- | --- | --- | --- |
-| Capture in progress | `BUSY` | `RECEIVE` | untouched |
-| Parameter out of range | `INVALID_SETTING` | `SETTINGS` | untouched |
-| No camera listed | `NO_CAMERA` | `DETECT` | untouched |
-| Camera busy or failing | `CAMERA_ERROR` | `OPEN` to `FRAME` | untouched |
-| Size or control not provided | `CAMERA_ERROR` | `CONFIGURE`, `START` | untouched |
-| No frame in time | `TIMEOUT` | `FRAME` | untouched |
-| Path missing, no permission | `FILE_ERROR` | `FILE_OPEN` | none |
-| Encoder failure | `CAMERA_ERROR` | `ENCODE` | removed |
-| No space, write error | `FILE_ERROR` | `FILE_WRITE` | removed |
+| Capture in progress | `BUSY` | `RECEIVE` | not requested |
+| Parameter out of range | `INVALID_SETTING` | `SETTINGS` | not requested |
+| No camera listed | `NO_CAMERA` | `DETECT` | not requested |
+| Camera busy or failing | `CAMERA_ERROR` | `OPEN` to `FRAME` | not requested |
+| Size or control not provided | `CAMERA_ERROR` | `CONFIGURE`, `START` | not requested |
+| No frame in time | `TIMEOUT` | `FRAME` | not requested |
+| No buffer of the size in the pool | `NO_CONTAINER` | `CONTAINER` | none obtained |
+| Buffer handed out with no room for an image | `NO_CONTAINER` | `CONTAINER` | returned |
+| JPEG larger than the container | `IMAGE_TOO_LARGE` | `ENCODE` | returned |
+| Encoder failure | `CAMERA_ERROR` | `ENCODE` | returned |
 
-"untouched": an existing file of that name keeps its content.
+No failed capture sends a product. Failures after the product is sent
+(storage full, directory missing) are reported by `Svc.DpWriter`, not by
+this component.
 
 ## 6. Limits
 
@@ -241,48 +375,62 @@ Plus the standard command, event, telemetry, parameter and time ports.
   ping detects a call that does not return.
 - A camera detached during a capture ends it with `TIMEOUT` or
   `CAMERA_ERROR`, depending on when libcamera notices.
-- The file name is used as given: no directory is created and no path
-  restriction is applied beyond those of `Os::File`.
+- The frame wait polls every 5 ms, so a frame is noticed up to 5 ms late.
+- `ImageCaptured` and the `OK` response mean the product was sent, not that
+  it is on storage: `DpWriter` reports the file (`FileWritten`) or its
+  failure.
+- One bin in the standard buffer manager (section 3.5).
 
 ## 7. Tests
 
 ### 7.1 Unit tests (`test/ut`)
 
 Run without a camera: a scripted `Camera` (`FakeCamera`) takes the place of
-libcamera; files are real files in a temporary directory.
+libcamera, and the tester takes the place of `DpManager` and its buffer
+manager: it hands out a buffer between two guard areas and checks after
+every capture that nothing was written outside it.
 
 | Test | Requirements |
 | --- | --- |
-| `NominalCapture` | 001, 011, 012, 013, 014 |
+| `NominalCapture` | 001, 011, 012, 013, 014, 016, 018, 019 |
 | `DefaultSettings` | 003 |
-| `SettingsApplied` | 003 |
+| `SettingsApplied` | 003, 019 |
 | `InvalidSettings` | 004 |
 | `SettingLimits` | 003, 004 |
 | `NoCamera` | 005, 012, 017 |
-| `CameraErrors` | 006, 009, 012 |
+| `CameraErrors` | 006, 012, 018 |
 | `FrameTimeout` | 007 |
-| `FileOpenFailure` | 008, 009 |
-| `FileWriteFailure` | 008, 009 |
-| `EmptyImage` | 006, 009 |
-| `Overwrite` | 001 |
+| `NoContainer` | 008, 012 |
+| `ShortContainer` | 008, 016, 018 |
+| `ImageTooLarge` | 009, 018 |
+| `ImageSizeLimit` | 003 |
+| `EmptyImage` | 006, 018 |
+| `OversizedReport` | 006, 018 |
+| `ContainerLayout` | 019 |
 | `BusyDuringCapture` | 010, 011 |
 | `QueueFull` | 010, 011 |
-| `RecoveryAfterFailure` | 012 |
+| `RecoveryAfterFailure` | 012, 018 |
 | `RepeatedCaptures` | 012, 014 |
 | `Telemetry` | 014 |
 | `Ping` | 015 |
-| `RandomSequences` | 011, 012, 014 |
+| `RandomSequences` | 011, 012, 014, 018 |
+
+The JPEG encoder and its bounded destination are in `LibcameraCamera.cpp`
+and are exercised on hardware only (`test_image_too_large`).
 
 ### 7.2 Integration tests (`test/int`)
 
 `test/int/rpi_camera_manager_test.py` runs against a deployment that holds
-an `RpiCameraManager` instance, on a Raspberry Pi with a camera, through
-the F Prime integration test API. See `test/int/README.md`.
+`RpiCamera.Subtopology` and the standard `DataProducts` subtopology, on a
+Raspberry Pi with a camera, through the F Prime integration test API. See
+`test/int/README.md`.
 
 | Test | Requirements |
 | --- | --- |
 | `test_take_image` | 001, 013, 014 |
-| `test_repeated_captures` | 012, 014 |
+| `test_image_sizes` | 001, 003 |
+| `test_repeated_captures` | 012, 014, 018 |
 | `test_parameters_apply` | 003 |
 | `test_invalid_setting` | 004 |
-| `test_bad_path` | 008, 009, 012 |
+| `test_image_too_large` | 009, 012, 018 |
+| `test_accumulate_and_drain` | 008, 012, 018 |

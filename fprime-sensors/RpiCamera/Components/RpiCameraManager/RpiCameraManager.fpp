@@ -7,7 +7,8 @@ module RpiCamera {
         NO_CAMERA = 2 @< The camera library lists no camera
         CAMERA_ERROR = 3 @< A camera or JPEG library call failed, or the frame is in error or incomplete
         TIMEOUT = 4 @< No frame arrived within FRAME_TIMEOUT
-        FILE_ERROR = 5 @< The image file could not be opened or written
+        NO_CONTAINER = 5 @< No data product container of the requested size is available
+        IMAGE_TOO_LARGE = 6 @< The JPEG does not fit the container
     }
 
     @ Step of a capture that failed
@@ -19,9 +20,8 @@ module RpiCamera {
         CONFIGURE = 4 @< Configuring the camera
         START = 5 @< Starting the camera
         FRAME = 6 @< Waiting for the frame
-        FILE_OPEN = 7 @< Opening the image file
-        ENCODE = 8 @< Encoding the JPEG
-        FILE_WRITE = 9 @< Writing the image file
+        CONTAINER = 7 @< Requesting the data product container
+        ENCODE = 8 @< Encoding the JPEG into the container
     }
 
     @ Parameter a capture found outside its range
@@ -36,9 +36,19 @@ module RpiCamera {
         SATURATION = 7
         SHARPNESS = 8
         FRAME_TIMEOUT = 9
+        IMAGE_SIZE_LIMIT = 10
     }
 
-    @ Captures JPEG images from a Raspberry Pi camera through libcamera and writes them to files
+    @ What an image data product says about its image
+    struct ImageInfo {
+        width: U32 @< Image width in pixels
+        height: U32 @< Image height in pixels
+        quality: U8 @< JPEG quality the image was encoded with
+        exposureTime: U32 @< EXPOSURE_TIME of the capture in microseconds; 0: chosen by the camera
+        analogGain: F32 @< ANALOG_GAIN of the capture; 0: chosen by the camera
+    }
+
+    @ Captures JPEG images from a Raspberry Pi camera through libcamera and emits them as data products
     active component RpiCameraManager {
 
         # ----------------------------------------------------------------------
@@ -55,40 +65,34 @@ module RpiCamera {
         internal port capture(
             opCode: FwOpcodeType @< Opcode of the command the capture answers
             cmdSeq: U32 @< Sequence number of that command
-            fileName: string size FileNameStringSize @< File the image is written to
         )
 
         # ----------------------------------------------------------------------
         # Commands
         # ----------------------------------------------------------------------
 
-        @ Capture one image and write it to a file as a JPEG. An existing file is replaced.
-        guarded command TAKE_IMAGE(
-            fileName: string size FileNameStringSize @< File the image is written to
-        )
+        @ Capture one image and emit it as a data product
+        guarded command TAKE_IMAGE()
 
         # ----------------------------------------------------------------------
         # Events
         # ----------------------------------------------------------------------
 
         @ A TAKE_IMAGE command is accepted; the capture begins
-        event CaptureStarted(
-            fileName: string size FileNameStringSize @< File the image is written to
-        ) severity activity low format "Capturing an image to {}"
+        event CaptureStarted() severity activity low format "Capturing an image"
 
-        @ An image was captured and its file written
+        @ An image was captured and its data product sent
         event ImageCaptured(
-            fileName: string size FileNameStringSize @< File the image was written to
             width: U32 @< Image width in pixels
             height: U32 @< Image height in pixels
-            $size: FwSizeType @< Size of the file in bytes
-        ) severity activity high format "Captured {}: {} x {} pixels, {} bytes"
+            $size: FwSizeType @< Size of the JPEG in bytes
+        ) severity activity high format "Captured {} x {} pixels, {} bytes"
 
-        @ A TAKE_IMAGE command failed; no image file is left
+        @ A TAKE_IMAGE command failed; no data product is sent
         event CaptureFailed(
             reason: FailReason @< Why the capture failed
             step: FailStep @< Step that failed
-            code: I32 @< Return code of the failing library call or Os.File status; else 0
+            code: I32 @< Return code of the failing library call; else 0
         ) severity warning high format "Capture failed: {} at {} code {}"
 
         @ A capture found a parameter outside its range
@@ -97,16 +101,39 @@ module RpiCamera {
         ) severity warning low format "Camera setting {} is outside its range"
 
         # ----------------------------------------------------------------------
+        # Data products
+        # ----------------------------------------------------------------------
+
+        @ Data product get port
+        product get port productGetOut
+
+        @ Data product send port
+        product send port productSendOut
+
+        @ Returns the buffer of a container that is not sent (a capture that failed
+        @ after the container was obtained) to the buffer manager it came from
+        output port containerReturnOut: Fw.BufferSend
+
+        @ Description of the image; first record of the container
+        product record ImageInfoRecord: ImageInfo id 0
+
+        @ The JPEG; second and last record of the container
+        product record JpegRecord: U8 array id 1
+
+        @ One image
+        product container Image id 0 default priority 10
+
+        # ----------------------------------------------------------------------
         # Telemetry
         # ----------------------------------------------------------------------
 
-        @ Images captured and written since start
+        @ Images captured and sent as data products since start
         telemetry ImagesCaptured: U32
 
         @ TAKE_IMAGE commands that failed since start
         telemetry CaptureFailures: U32
 
-        @ Size of the last image file in bytes
+        @ Size of the last JPEG in bytes
         telemetry LastImageSize: FwSizeType
 
         # ----------------------------------------------------------------------
@@ -145,6 +172,10 @@ module RpiCamera {
 
         @ Longest wait for the kept frame in milliseconds, 1 to 60000
         param FRAME_TIMEOUT: U32 default 10000
+
+        @ Largest JPEG in bytes the container is requested for, 1024 to 67108864;
+        @ 0 requests IMAGE_WIDTH x IMAGE_HEIGHT / 2 + 65536 bytes
+        param IMAGE_SIZE_LIMIT: U32 default 0
 
         ###############################################################################
         # Standard AC Ports: Required for Channels, Events, Commands, and Parameters  #
