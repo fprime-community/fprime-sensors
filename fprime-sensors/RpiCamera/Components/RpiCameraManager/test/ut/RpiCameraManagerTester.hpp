@@ -46,7 +46,6 @@ public:
   //! stay busy
   void testQueueFull();
 
-  void testRecoveryAfterFailure();
   void testRepeatedCaptures();
   void testTelemetry();
   void testPing();

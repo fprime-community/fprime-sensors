@@ -78,13 +78,14 @@ private:
   StepResult readSettings(CaptureSettings &settings);
 
   //! Steps DETECT to FRAME
-  StepResult acquireFrame(const CaptureSettings &settings);
+  StepResult acquireFrame(const CaptureSettings &settings, FrameInfo &frame);
 
   //! Steps CONTAINER and ENCODE: obtain a container, encode the JPEG into it
-  //! and complete its records. The buffer of a container that fails ENCODE is
-  //! returned.
+  //! and complete its records. The buffer of a container that was obtained and
+  //! is not sent (no room for an image, or ENCODE failed) is returned.
   StepResult fillContainer(const CaptureSettings &settings,
-                           DpContainer &container, FwSizeType &size);
+                           const FrameInfo &frame, DpContainer &container,
+                           FwSizeType &size);
 
   //! Count the result, publish the changed channels and clear the busy flag
   void endCapture(bool captured, FwSizeType size);

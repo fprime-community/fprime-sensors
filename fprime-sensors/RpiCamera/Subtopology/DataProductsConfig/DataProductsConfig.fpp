@@ -1,5 +1,7 @@
 # Configuration of the standard Svc DataProducts subtopology for a deployment with an
-# RpiCamera. It is the configuration of F Prime with the BuffMgr constants changed.
+# RpiCamera. It is a copy of Svc/Subtopologies/DataProducts/DataProductsConfig/DataProductsConfig.fpp
+# of nasa/fprime at commit 83221ba with the BuffMgr constants changed. A configuration override replaces the
+# whole file: compare it with that file when F Prime is updated.
 module DataProductsConfig {
     #Base ID for the DataProducts Subtopology, all components are offsets from this base ID
     constant BASE_ID = 0x04000000

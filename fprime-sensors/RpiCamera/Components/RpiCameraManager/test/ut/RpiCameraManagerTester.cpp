@@ -224,8 +224,9 @@ void RpiCameraManagerTester::assertSuccess(U32 width, U32 height) {
   ASSERT_EQ(info.get_width(), width);
   ASSERT_EQ(info.get_height(), height);
   ASSERT_EQ(info.get_quality(), this->m_camera.quality);
-  ASSERT_EQ(info.get_exposureTime(), this->m_camera.settings.exposureTime);
-  ASSERT_EQ(info.get_analogGain(), this->m_camera.settings.analogGain);
+  // What the camera reports of the frame, not what was asked for
+  ASSERT_EQ(info.get_exposureTime(), this->m_camera.frameInfo.exposureTime);
+  ASSERT_EQ(info.get_analogGain(), this->m_camera.frameInfo.analogGain);
   ASSERT_EQ(deserializer.deserializeTo(recordId), Fw::FW_SERIALIZE_OK);
   ASSERT_EQ(recordId,
             static_cast<FwDpIdType>(RpiCameraManager::RecordId::JpegRecord));
@@ -293,7 +294,21 @@ void RpiCameraManagerTester::testNominalCapture() {
 }
 
 void RpiCameraManagerTester::testDefaultSettings() {
-  // No parameter value is loaded: the component uses the defaults of the model
+  // The parameter database has no value: the component uses the defaults of
+  // the model
+  this->paramSet_IMAGE_WIDTH(2, Fw::ParamValid::INVALID);
+  this->paramSet_IMAGE_HEIGHT(2, Fw::ParamValid::INVALID);
+  this->paramSet_JPEG_QUALITY(1, Fw::ParamValid::INVALID);
+  this->paramSet_EXPOSURE_TIME(1, Fw::ParamValid::INVALID);
+  this->paramSet_ANALOG_GAIN(9.0F, Fw::ParamValid::INVALID);
+  this->paramSet_BRIGHTNESS(0.5F, Fw::ParamValid::INVALID);
+  this->paramSet_CONTRAST(9.0F, Fw::ParamValid::INVALID);
+  this->paramSet_SATURATION(9.0F, Fw::ParamValid::INVALID);
+  this->paramSet_SHARPNESS(9.0F, Fw::ParamValid::INVALID);
+  this->paramSet_SETTLE_FRAMES(1, Fw::ParamValid::INVALID);
+  this->paramSet_FRAME_TIMEOUT(1, Fw::ParamValid::INVALID);
+  this->paramSet_IMAGE_SIZE_LIMIT(2048, Fw::ParamValid::INVALID);
+  this->loadParameters();
   this->takeImage();
   this->assertSuccess(1920, 1080);
   const CameraSettings &settings = this->m_camera.settings;
@@ -408,11 +423,17 @@ void RpiCameraManagerTester::testInvalidSettings() {
        [this]() { this->paramSet_SHARPNESS(16.5F, Fw::ParamValid::VALID); }},
       {Setting::SHARPNESS,
        [=]() { this->paramSet_SHARPNESS(nan, Fw::ParamValid::VALID); }},
+      {Setting::SETTLE_FRAMES,
+       [this]() { this->paramSet_SETTLE_FRAMES(1001, Fw::ParamValid::VALID); }},
+      {Setting::SETTLE_FRAMES,
+       [this]() {
+         this->paramSet_SETTLE_FRAMES(0xFFFFFFFF, Fw::ParamValid::VALID);
+       }},
       {Setting::FRAME_TIMEOUT,
        [this]() { this->paramSet_FRAME_TIMEOUT(0, Fw::ParamValid::VALID); }},
       {Setting::FRAME_TIMEOUT,
        [this]() {
-         this->paramSet_FRAME_TIMEOUT(60001, Fw::ParamValid::VALID);
+         this->paramSet_FRAME_TIMEOUT(15001, Fw::ParamValid::VALID);
        }},
       {Setting::IMAGE_SIZE_LIMIT,
        [this]() { this->paramSet_IMAGE_SIZE_LIMIT(1, Fw::ParamValid::VALID); }},
@@ -450,7 +471,17 @@ void RpiCameraManagerTester::testInvalidSettings() {
   this->paramSet_IMAGE_HEIGHT(7, Fw::ParamValid::VALID);
   this->paramSet_SHARPNESS(99.0F, Fw::ParamValid::VALID);
   this->loadParameters();
-  this->captureFails(FailReason::INVALID_SETTING, FailStep::SETTINGS, 0, false);
+  this->takeImage();
+  this->assertFailure(FailReason::INVALID_SETTING, FailStep::SETTINGS, 0,
+                      false);
+  ASSERT_EVENTS_SIZE(5);
+  ASSERT_EVENTS_InvalidSetting_SIZE(3);
+  ASSERT_EVENTS_InvalidSetting(0, Setting::IMAGE_HEIGHT);
+  ASSERT_EVENTS_InvalidSetting(1, Setting::JPEG_QUALITY);
+  ASSERT_EVENTS_InvalidSetting(2, Setting::SHARPNESS);
+  this->setNominal();
+  this->takeImage();
+  this->assertSuccess(1920, 1080);
 }
 
 void RpiCameraManagerTester::testSettingLimits() {
@@ -482,15 +513,28 @@ void RpiCameraManagerTester::testSettingLimits() {
   this->paramSet_CONTRAST(32.0F, Fw::ParamValid::VALID);
   this->paramSet_SATURATION(32.0F, Fw::ParamValid::VALID);
   this->paramSet_SHARPNESS(16.0F, Fw::ParamValid::VALID);
-  this->paramSet_SETTLE_FRAMES(0xFFFFFFFF, Fw::ParamValid::VALID);
-  this->paramSet_FRAME_TIMEOUT(60000, Fw::ParamValid::VALID);
+  this->paramSet_SETTLE_FRAMES(1000, Fw::ParamValid::VALID);
+  this->paramSet_FRAME_TIMEOUT(15000, Fw::ParamValid::VALID);
+  // The automatic limit of this size is 2 GiB: its request is checked without
+  // a buffer, and the capture with a small limit
   this->loadParameters();
+  this->m_noBuffer = true;
+  this->takeImage();
+  ASSERT_PRODUCT_GET_SIZE(1);
+  ASSERT_PRODUCT_GET(
+      0, CONTAINER_ID,
+      Fw::DpContainer::getPacketSizeForDataSize(JPEG_OFFSET + 2145190536U));
+  this->assertFailure(FailReason::NO_CONTAINER, FailStep::CONTAINER, 0);
+  this->m_noBuffer = false;
+  this->paramSet_IMAGE_SIZE_LIMIT(1024, Fw::ParamValid::VALID);
+  this->loadParameters();
+  this->m_camera.imageSize = 1024;
   this->takeImage();
   this->assertSuccess(65500, 65500);
   ASSERT_EQ(this->m_camera.settings.exposureTime, 0x7FFFFFFFU);
   ASSERT_EQ(this->m_camera.quality, 100U);
-  ASSERT_EQ(this->m_camera.settleFrames, 0xFFFFFFFFU);
-  ASSERT_EQ(this->m_camera.frameTimeout, 60000U);
+  ASSERT_EQ(this->m_camera.settleFrames, 1000U);
+  ASSERT_EQ(this->m_camera.frameTimeout, 15000U);
 }
 
 void RpiCameraManagerTester::testNoCamera() {
@@ -530,6 +574,10 @@ void RpiCameraManagerTester::testCameraErrors() {
     this->assertFailure(FailReason::CAMERA_ERROR, testCase.step, testCase.code);
     ASSERT_EQ(this->m_camera.logSize, testCase.calls);
     ASSERT_EVENTS_SIZE(2);
+    // The next capture does not depend on the failure
+    this->setNominal();
+    this->takeImage();
+    this->assertSuccess(1920, 1080);
   }
 }
 
@@ -629,10 +677,9 @@ void RpiCameraManagerTester::testContainerLayout() {
   // The records the component writes by hand are, byte for byte, what the
   // generated functions serializeRecord_ImageInfoRecord and
   // serializeRecord_JpegRecord write
-  this->paramSet_EXPOSURE_TIME(12345, Fw::ParamValid::VALID);
-  this->paramSet_ANALOG_GAIN(3.5F, Fw::ParamValid::VALID);
   this->paramSet_JPEG_QUALITY(77, Fw::ParamValid::VALID);
   this->loadParameters();
+  this->m_camera.frameInfo = {12345, 3.5F};
   this->m_camera.imageSize = 3000;
   this->m_camera.fill = 0x3C;
   this->takeImage();
@@ -721,24 +768,21 @@ void RpiCameraManagerTester::testQueueFull() {
   this->m_expectedFailed++;
   this->dispatchAll();
   ASSERT_from_pingOut_SIZE(depth);
+  // One slot free is room enough: the capture runs behind the pings
   this->setNominal();
-  this->takeImage();
-  this->assertSuccess(1920, 1080);
-}
-
-void RpiCameraManagerTester::testRecoveryAfterFailure() {
-  for (U32 call = FakeCamera::DETECT; call <= FakeCamera::ENCODE; call++) {
-    SCOPED_TRACE(call);
-    this->m_camera.status[call] = Camera::Status::ERROR;
-    this->m_camera.code[call] = -1;
-    this->takeImage();
-    ASSERT_EVENTS_CaptureFailed_SIZE(1);
-    ASSERT_FALSE(this->component.m_busy);
-    this->m_expectedFailed++;
-    this->setNominal();
-    this->takeImage();
-    this->assertSuccess(1920, 1080);
+  this->clearHistory();
+  this->m_camera.clearLog();
+  this->m_outstanding = 0;
+  for (FwSizeType i = 0; i < depth - 1; i++) {
+    this->invoke_to_pingIn(0, static_cast<U32>(i));
   }
+  this->m_cmdSeq++;
+  this->sendCmd_TAKE_IMAGE(TEST_INSTANCE_ID, this->m_cmdSeq);
+  ASSERT_EVENTS_CaptureStarted_SIZE(1);
+  ASSERT_CMD_RESPONSE_SIZE(0);
+  this->dispatchAll();
+  this->assertSuccess(1920, 1080);
+  ASSERT_from_pingOut_SIZE(depth - 1);
 }
 
 void RpiCameraManagerTester::testRepeatedCaptures() {

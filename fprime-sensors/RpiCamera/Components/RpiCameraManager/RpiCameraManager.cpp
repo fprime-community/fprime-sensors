@@ -6,6 +6,7 @@
 #include "fprime-sensors/RpiCamera/Components/RpiCameraManager/RpiCameraManager.hpp"
 
 #include <cmath>
+#include <limits>
 
 #include "Fw/Dp/DpContainer.hpp"
 #include "Fw/Types/Serializable.hpp"
@@ -24,8 +25,12 @@ constexpr F32 MAX_BRIGHTNESS = 1.0F;  //!< libcamera Brightness is -1.0 to 1.0
 constexpr F32 MAX_CONTRAST = 32.0F;   //!< libcamera Contrast is 0.0 to 32.0
 constexpr F32 MAX_SATURATION = 32.0F; //!< libcamera Saturation is 0.0 to 32.0
 constexpr F32 MAX_SHARPNESS = 16.0F;  //!< libcamera Sharpness is 0.0 to 16.0
-constexpr U32 MAX_FRAME_TIMEOUT =
-    60000; //!< Keeps a capture shorter than a health ping limit can be set
+//! Milliseconds. No ping is answered during a capture: the longest capture
+//! must stay below the health ping limits of the deployment. 15 s plus open,
+//! start and encode stays below the WARN limit of Subtopology/PingEntries.hpp.
+constexpr U32 MAX_FRAME_TIMEOUT_MS = 15000;
+//! More frames than this cannot arrive within MAX_FRAME_TIMEOUT_MS
+constexpr U32 MAX_SETTLE_FRAMES = 1000;
 constexpr U32 MIN_IMAGE_SIZE_LIMIT =
     1024; //!< Below this no JPEG header and image fit
 constexpr U32 MAX_IMAGE_SIZE_LIMIT =
@@ -67,6 +72,11 @@ void RpiCameraManager::configure(Camera &camera) { this->m_camera = &camera; }
 
 void RpiCameraManager::preamble() {
   FW_ASSERT(this->m_camera != nullptr);
+  // A container that is not sent is returned through this port
+  FW_ASSERT(this->isConnected_containerReturnOut_OutputPort(0));
+  // Room for the capture message and the one ping Svc.Health keeps outstanding
+  FW_ASSERT(this->m_queue.getDepth() >= 2,
+            static_cast<FwAssertArgType>(this->m_queue.getDepth()));
   this->lock();
   this->tlmWrite_ImagesCaptured(this->m_captured);
   this->tlmWrite_CaptureFailures(this->m_failed);
@@ -107,14 +117,15 @@ void RpiCameraManager::capture_internalInterfaceHandler(FwOpcodeType opCode,
                                                         U32 cmdSeq) {
   FW_ASSERT(this->m_camera != nullptr);
   CaptureSettings settings = {};
+  FrameInfo frame = {};
   DpContainer container;
   FwSizeType size = 0;
 
   StepResult result = this->readSettings(settings);
   if (result.ok) {
-    result = this->acquireFrame(settings);
+    result = this->acquireFrame(settings, frame);
     if (result.ok) {
-      result = this->fillContainer(settings, container, size);
+      result = this->fillContainer(settings, frame, container, size);
     }
     // The camera is closed outside a capture, on success and on failure
     this->m_camera->stop();
@@ -170,8 +181,9 @@ RpiCameraManager::readSettings(CaptureSettings &settings) {
       inRange(camera.contrast, 0.0F, MAX_CONTRAST),
       inRange(camera.saturation, 0.0F, MAX_SATURATION),
       inRange(camera.sharpness, 0.0F, MAX_SHARPNESS),
+      settings.settleFrames <= MAX_SETTLE_FRAMES,
       (settings.frameTimeout >= 1) &&
-          (settings.frameTimeout <= MAX_FRAME_TIMEOUT),
+          (settings.frameTimeout <= MAX_FRAME_TIMEOUT_MS),
       (settings.imageSizeLimit == 0) ||
           ((settings.imageSizeLimit >= MIN_IMAGE_SIZE_LIMIT) &&
            (settings.imageSizeLimit <= MAX_IMAGE_SIZE_LIMIT)),
@@ -191,7 +203,8 @@ RpiCameraManager::readSettings(CaptureSettings &settings) {
 }
 
 RpiCameraManager::StepResult
-RpiCameraManager::acquireFrame(const CaptureSettings &settings) {
+RpiCameraManager::acquireFrame(const CaptureSettings &settings,
+                               FrameInfo &frame) {
   // Each call is a statement of its own: it writes code before cameraResult
   // reads it
   I32 code = 0;
@@ -215,7 +228,7 @@ RpiCameraManager::acquireFrame(const CaptureSettings &settings) {
   if (result.ok) {
     code = 0;
     status = this->m_camera->waitFrame(settings.frameTimeout,
-                                       settings.settleFrames, code);
+                                       settings.settleFrames, frame, code);
     result = cameraResult(status, FailStep::FRAME, code);
   }
   return result;
@@ -223,7 +236,8 @@ RpiCameraManager::acquireFrame(const CaptureSettings &settings) {
 
 RpiCameraManager::StepResult
 RpiCameraManager::fillContainer(const CaptureSettings &settings,
-                                DpContainer &container, FwSizeType &size) {
+                                const FrameInfo &frame, DpContainer &container,
+                                FwSizeType &size) {
   // The size of the JPEG is known only after it is encoded: the container is
   // requested for a limit
   FwSizeType limit = settings.imageSizeLimit;
@@ -269,10 +283,12 @@ RpiCameraManager::fillContainer(const CaptureSettings &settings,
   // size is known. The bytes of the container are the same as the standard
   // functions produce, in the same order:
   //
+  // clang-format off
   //   data area: | id | ImageInfo | id | count | JPEG ... |
   //              |<- ImageInfoRecord ->|<---- JpegRecord ---->|
-  //              ^ 0                   ^ INFO_RECORD_SIZE     (JPEG at
-  //              JPEG_OFFSET)
+  //              ^ 0                   ^ INFO_RECORD_SIZE
+  //                                               ^ JPEG_OFFSET
+  // clang-format on
   //
   // What a maintainer must keep true: ImageInfoRecord is serialized first and
   // has a fixed size; the record header layout below is the one of the
@@ -281,12 +297,16 @@ RpiCameraManager::fillContainer(const CaptureSettings &settings,
   // function would. The unit test ContainerLayout compares the container with
   // one filled by the standard functions.
   if (result.ok) {
+    // The element count of JpegRecord is stored as FwSizeStoreType: a JPEG it
+    // cannot count is too large, whatever the buffer holds
+    const FwSizeType jpegCapacity = FW_MIN(
+        dataCapacity - JPEG_OFFSET,
+        static_cast<FwSizeType>(std::numeric_limits<FwSizeStoreType>::max()));
     I32 code = 0;
-    const Camera::Status status =
-        this->m_camera->encode(settings.quality, &data[JPEG_OFFSET],
-                               dataCapacity - JPEG_OFFSET, size, code);
+    const Camera::Status status = this->m_camera->encode(
+        settings.quality, &data[JPEG_OFFSET], jpegCapacity, size, code);
     result = cameraResult(status, FailStep::ENCODE, code);
-    if (result.ok && ((size == 0) || (size > (dataCapacity - JPEG_OFFSET)))) {
+    if (result.ok && ((size == 0) || (size > jpegCapacity))) {
       // A camera interface that reports success without an image, or more than
       // fits
       result = failure(FailReason::CAMERA_ERROR, FailStep::ENCODE, 0);
@@ -294,8 +314,8 @@ RpiCameraManager::fillContainer(const CaptureSettings &settings,
   }
   if (result.ok) {
     const ImageInfo info(settings.camera.width, settings.camera.height,
-                         settings.quality, settings.camera.exposureTime,
-                         settings.camera.analogGain);
+                         settings.quality, frame.exposureTime,
+                         frame.analogGain);
     // Standard: writes the record at the start of the data area and counts it
     Fw::SerializeStatus serStatus =
         container.serializeRecord_ImageInfoRecord(info);

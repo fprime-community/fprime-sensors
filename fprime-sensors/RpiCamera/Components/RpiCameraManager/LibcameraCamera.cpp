@@ -49,10 +49,11 @@ void jpegNoMessage(j_common_ptr cinfo) { static_cast<void>(cinfo); }
 //! past it
 struct JpegDestination {
   jpeg_destination_mgr base;
-  JOCTET *data;    //!< Memory that receives the JPEG
-  size_t capacity; //!< Size of that memory
-  bool
-      overflow; //!< The JPEG did not fit: what libjpeg wrote since is discarded
+  JOCTET *data;     //!< Memory that receives the JPEG
+  size_t capacity;  //!< Size of that memory
+  bool full;        //!< The memory is full; libjpeg writes to spill since
+  bool overflow;    //!< spill was filled at least once
+  JOCTET spill[64]; //!< Receives what does not fit; its content is discarded
 };
 
 void jpegInitDestination(j_compress_ptr cinfo) {
@@ -64,15 +65,20 @@ void jpegInitDestination(j_compress_ptr cinfo) {
 }
 
 boolean jpegEmptyOutputBuffer(j_compress_ptr cinfo) {
-  // libjpeg calls this when the memory is full. It has no way to stop an
-  // encode, so the rest of the JPEG overwrites the start of the memory and the
-  // image is reported as too large. No byte is written outside the memory.
+  // libjpeg calls this as soon as the memory it writes to is full, also when
+  // the byte that filled it was the last of the JPEG. It has no way to stop an
+  // encode, so what follows goes to spill, over and over. The JPEG was too
+  // large when a byte went to spill; no byte is written outside the caller's
+  // memory.
   // reinterpret_cast: libjpeg hands back the base struct, JpegDestination
   // starts with it
   JpegDestination *dest = reinterpret_cast<JpegDestination *>(cinfo->dest);
-  dest->overflow = true;
-  dest->base.next_output_byte = dest->data;
-  dest->base.free_in_buffer = dest->capacity;
+  if (dest->full) {
+    dest->overflow = true;
+  }
+  dest->full = true;
+  dest->base.next_output_byte = dest->spill;
+  dest->base.free_in_buffer = sizeof(dest->spill);
   return TRUE;
 }
 
@@ -90,6 +96,8 @@ constexpr unsigned int PLANES = 3; //!< Y, U, V
 constexpr unsigned int MCU_LUMA_ROWS =
     16; //!< Luma rows per MCU row with 4:2:0 sampling
 constexpr unsigned int NO_SETTLE = 0xFFFFFFFFU;
+constexpr unsigned int FRAME_BUFFERS = 2; //!< Frame buffers of the stream
+constexpr U32 USEC_PER_MSEC = 1000;
 constexpr U32 FRAME_POLL_MS =
     5; //!< Period at which waitFrame looks for the kept frame
 
@@ -104,7 +112,7 @@ public:
   LibcameraCamera()
       : m_stream(nullptr), m_started(false), m_settings{}, m_width(0),
         m_height(0), m_stride(0), m_frames(0), m_settle(NO_SETTLE),
-        m_kept(nullptr), m_keptError(false) {}
+        m_kept(nullptr), m_keptError(false), m_keptInfo{} {}
 
   ~LibcameraCamera() override { this->close(); }
 
@@ -164,6 +172,9 @@ public:
     stream.pixelFormat = libcamera::formats::YUV420;
     stream.size = libcamera::Size(width, height);
     stream.colorSpace = libcamera::ColorSpace::Sycc;
+    // One frame is filled while another is looked at: more would only take
+    // memory (a 4608 x 2592 frame is 18 MB)
+    stream.bufferCount = FRAME_BUFFERS;
     const libcamera::CameraConfiguration::Status valid =
         this->m_config->validate();
     const bool asAsked =
@@ -250,27 +261,36 @@ public:
     return Status::OK;
   }
 
-  Status waitFrame(U32 timeoutMs, U32 settleFrames, I32 &code) override {
+  Status waitFrame(U32 timeoutMs, U32 settleFrames, FrameInfo &frame,
+                   I32 &code) override {
     if (!this->m_started) {
       code = -EINVAL;
       return Status::ERROR;
     }
     // The frame arrives on a libcamera thread. Os::ConditionVariable has no
     // wait with a time limit, so the kept frame is polled: at most timeoutMs /
-    // FRAME_POLL_MS + 1 passes.
+    // FRAME_POLL_MS + 1 passes of one delay each. A delay is never shorter
+    // than asked, so the wait is at least timeoutMs and no clock is read.
     {
       Os::ScopeLock lock(this->m_mutex);
       this->m_settle = settleFrames;
     }
-    const Fw::TimeInterval period(0, FRAME_POLL_MS * 1000);
+    const Fw::TimeInterval period(0, FRAME_POLL_MS * USEC_PER_MSEC);
     bool done = false;
-    for (U32 waited = 0; (!done) && (waited < timeoutMs);
+    bool delayed = true;
+    for (U32 waited = 0; (!done) && delayed && (waited < timeoutMs);
          waited += FRAME_POLL_MS) {
-      static_cast<void>(Os::Task::delay(period));
+      delayed = (Os::Task::delay(period) == Os::Task::OP_OK);
       Os::ScopeLock lock(this->m_mutex);
       done = (this->m_kept != nullptr) || (this->m_queueError != 0);
     }
     Os::ScopeLock lock(this->m_mutex);
+    if ((!delayed) && (this->m_kept == nullptr)) {
+      // Without the delay the passes would end at once and look like a timeout
+      code = -EINTR;
+      this->m_settle = NO_SETTLE;
+      return Status::ERROR;
+    }
     if (this->m_queueError != 0) {
       // The stream stopped: the camera did not take a request back
       code = this->m_queueError;
@@ -286,6 +306,7 @@ public:
       code = -EIO;
       return Status::ERROR;
     }
+    frame = this->m_keptInfo;
     return Status::OK;
   }
 
@@ -420,6 +441,13 @@ private:
         (buffer != nullptr)) {
       this->m_kept = buffer;
       this->m_keptError = !this->complete(*buffer);
+      // What the camera took the frame with, also when it chose the values
+      const libcamera::ControlList &metadata = request->metadata();
+      const auto exposure = metadata.get(libcamera::controls::ExposureTime);
+      const auto gain = metadata.get(libcamera::controls::AnalogueGain);
+      this->m_keptInfo.exposureTime =
+          (exposure && (*exposure > 0)) ? static_cast<U32>(*exposure) : 0;
+      this->m_keptInfo.analogGain = gain ? static_cast<F32>(*gain) : 0.0F;
       return;
     }
     if (this->m_frames < NO_SETTLE - 1) {
@@ -528,6 +556,7 @@ private:
     dest.base.term_destination = jpegTermDestination;
     dest.data = data;
     dest.capacity = static_cast<size_t>(capacity);
+    dest.full = false;
     dest.overflow = false;
     cinfo.dest = &dest.base;
 
@@ -574,9 +603,14 @@ private:
       }
     }
     jpeg_finish_compress(&cinfo);
-    const size_t written = dest.capacity - dest.base.free_in_buffer;
+    // Once full, free_in_buffer counts the room left in spill
+    const bool spilled =
+        dest.full &&
+        (dest.overflow || (dest.base.free_in_buffer < sizeof(dest.spill)));
+    const size_t written =
+        dest.full ? dest.capacity : (dest.capacity - dest.base.free_in_buffer);
     jpeg_destroy_compress(&cinfo);
-    if (dest.overflow) {
+    if (spilled) {
       return Status::TOO_LARGE;
     }
     size = static_cast<FwSizeType>(written);
@@ -601,6 +635,7 @@ private:
       m_settle; //!< Frames to discard before one is kept; NO_SETTLE keeps none
   libcamera::FrameBuffer *m_kept; //!< The kept frame
   bool m_keptError;               //!< The kept frame is in error or incomplete
+  FrameInfo m_keptInfo;           //!< Exposure and gain of the kept frame
   int m_queueError = 0; //!< Code of a request the camera did not take back
 };
 

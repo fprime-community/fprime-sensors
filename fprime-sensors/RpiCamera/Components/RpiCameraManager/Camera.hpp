@@ -22,6 +22,12 @@ struct CameraSettings {
   F32 sharpness;    //!< 1.0: normal
 };
 
+//! What the camera reports about the frame it kept
+struct FrameInfo {
+  U32 exposureTime; //!< Exposure time in microseconds; 0: not reported
+  F32 analogGain;   //!< Analog gain; 0: not reported
+};
+
 //! One camera. A capture calls, in order: detect, open, configure, start,
 //! waitFrame, encode, stop, close. The frame kept by waitFrame stays inside
 //! the object until stop.
@@ -39,7 +45,8 @@ public:
 
   //! List the cameras
   virtual Status
-  detect(I32 &code //!< Return code of the failing library call, else unchanged
+  detect(I32 &code //!< Negative errno of the failing step (at encode: or the
+                   //!< positive libjpeg message code), else unchanged
          ) = 0;
 
   //! Open the first camera
@@ -51,11 +58,17 @@ public:
   //! Start the stream
   virtual Status start(I32 &code) = 0;
 
-  //! Discard settleFrames frames and keep the next one. The wait is
-  //! limited to timeoutMs on a monotonic clock.
-  virtual Status waitFrame(U32 timeoutMs, U32 settleFrames, I32 &code) = 0;
+  //! Discard settleFrames frames and keep the next one. The wait ends about
+  //! timeoutMs after the call (never sooner without a frame); it does not
+  //! depend on the wall clock.
+  virtual Status
+  waitFrame(U32 timeoutMs,    //!< Longest wait in milliseconds
+            U32 settleFrames, //!< Frames discarded before the kept one
+            FrameInfo &frame, //!< The kept frame, when the status is OK
+            I32 &code) = 0;
 
-  //! Encode the kept frame as a JPEG into the caller's memory
+  //! Encode the kept frame as a JPEG into the caller's memory. A JPEG of
+  //! exactly capacity bytes fits; a larger one gives TOO_LARGE.
   virtual Status
   encode(U8 quality,          //!< libjpeg quality, 1 to 100
          U8 *data,            //!< Memory that receives the JPEG

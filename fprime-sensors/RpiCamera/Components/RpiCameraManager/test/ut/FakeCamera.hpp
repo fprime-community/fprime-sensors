@@ -42,6 +42,7 @@ public:
     this->fill = 0xA5;
     this->onWaitFrame = nullptr;
     this->lie = Lie::NONE;
+    this->frameInfo = {8333, 1.75F};
   }
 
   void clearLog() { this->logSize = 0; }
@@ -56,9 +57,11 @@ public:
     return this->call(CONFIGURE, errorCode);
   }
   Status start(I32 &errorCode) override { return this->call(START, errorCode); }
-  Status waitFrame(U32 timeoutMs, U32 settle, I32 &errorCode) override {
+  Status waitFrame(U32 timeoutMs, U32 settle, FrameInfo &frame,
+                   I32 &errorCode) override {
     this->frameTimeout = timeoutMs;
     this->settleFrames = settle;
+    frame = this->frameInfo;
     if (this->onWaitFrame) {
       this->onWaitFrame();
     }
@@ -91,10 +94,11 @@ public:
   FwSizeType imageSize;              //!< Bytes encode writes
   U8 fill;                           //!< Value of every image byte
   std::function<void()> onWaitFrame; //!< Runs inside waitFrame
-  Lie lie; //!< Makes encode report a size it did not write
+  Lie lie;             //!< Makes encode report a size it did not write
+  FrameInfo frameInfo; //!< What waitFrame reports about the kept frame
 
   // Record
-  Call log[LOG_CAPACITY];
+  Call log[LOG_CAPACITY] = {};
   U32 logSize = 0;
   CameraSettings settings = {};
   U8 quality = 0;

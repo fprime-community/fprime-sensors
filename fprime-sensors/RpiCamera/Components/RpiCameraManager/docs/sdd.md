@@ -85,7 +85,8 @@ sequenceDiagram
   at most one `capture` message is ever queued. A command that finds the
   queue without room (pings waiting behind a capture) is refused the same
   way. `Svc.Health` keeps at most one ping outstanding, so a queue size of
-  2 or more always has room.
+  2 or more always has room; a smaller queue asserts when the component
+  starts.
 - The busy flag and the two counters are written under the guard; the
   capture itself runs without it.
 - The steps run in the order of the `FailStep` enumeration. The first
@@ -101,7 +102,7 @@ One container, `Image`, with two records:
 
 | Record | Type | Content |
 | --- | --- | --- |
-| `ImageInfoRecord` | `ImageInfo` | width, height, JPEG quality, `EXPOSURE_TIME` and `ANALOG_GAIN` of the capture (0: chosen by the camera) |
+| `ImageInfoRecord` | `ImageInfo` | width, height, JPEG quality, exposure time and analog gain of the frame as the camera reports them, also when it chose them (0: not reported) |
 | `JpegRecord` | `U8` array | the JPEG |
 
 The time tag of the container is the time the product is sent.
@@ -158,7 +159,10 @@ build without libcamera. Unit tests hand in a scripted substitute.
 
 `LibcameraCamera`:
 
-- asks for one YUV420 stream of the requested size.
+- asks for one YUV420 stream of the requested size, with two frame buffers
+  (`width x height x 1.5` bytes each, 36 MB together at 4608 x 2592, taken
+  from the camera memory of the system at `START` and freed at the end of
+  the capture).
   A size the camera pipeline adjusts is refused (`CAMERA_ERROR` at
   `CONFIGURE`, `-EINVAL`): the image is never silently another size;
 - sets exposure time, analog gain, brightness, contrast, saturation and
@@ -170,11 +174,15 @@ build without libcamera. Unit tests hand in a scripted substitute.
 - discards `SETTLE_FRAMES` frames and keeps the next. The frames arrive on
   a libcamera thread; the state shared with it is under an `Os::Mutex`, and
   the component thread polls it with `Os::Task::delay` until the frame is
-  there or `FRAME_TIMEOUT` has passed;
+  there or `FRAME_TIMEOUT` has passed. The wait is counted in 5 ms delays,
+  not read from a clock: it is never shorter than `FRAME_TIMEOUT` and, under
+  load, somewhat longer. Exposure time and analog gain of the kept frame
+  are read from the metadata the camera attaches to it;
 - maps the frame's planes read-only, checks every plane against the mapped
   size, and compresses with libjpeg (`jpeg_write_raw_data`, 4:2:0) into the
-  memory it is given, through a destination manager that ends the
-  compression when that memory is full (`TOO_LARGE`). libjpeg
+  memory it is given, through a destination manager that writes nothing
+  past that memory and reports a JPEG that does not fit (`TOO_LARGE`); one
+  of exactly the size of the memory fits. libjpeg
   errors return through `setjmp`/`longjmp` as a code, never `exit`.
 
 **Standard library types.** libcamera's interface is C++17 and is expressed
@@ -196,6 +204,13 @@ builds `NoCamera`. `RPICAMERA_SYSROOT` names a directory with the unpacked
 `libcamera-dev` and `libjpeg62-turbo-dev` packages for a build host that
 has neither installed. On Raspberry Pi OS:
 `sudo apt install libcamera-dev libjpeg62-turbo-dev`.
+
+A `NoCamera` build fails every capture with `NO_CAMERA` at `DETECT` and
+code `-ENOSYS` (-38); a detached camera gives code 0. With `AUTO`, CMake
+warns when it falls back to `NoCamera` in a cross-compiled build. Developed
+and tested with libcamera 0.7 and libjpeg-turbo 2.1 (Raspberry Pi OS
+trixie); libcamera has no stable API, so another version may need changes
+in `LibcameraCamera.cpp`.
 
 ### 3.5 Subtopology
 
@@ -236,7 +251,17 @@ connections Camera {
 }
 ```
 
-and in its `TopologyDefs.hpp` include
+`DpManager` passes a request and a product on with the port index they
+arrived on, and the standard subtopology connects index 0 only. In a
+deployment with another data product producer, give the camera index 0 or
+connect `dpMgr.bufferGetOut[N]` and `dpMgr.productSendOut[N]` for its index
+as well. The standard subtopology exports no port for the return of an
+unsent container, so `containerReturnOut` is connected to its buffer
+manager by instance name, a name that is not part of that subtopology's
+interface. The component asserts at start when `containerReturnOut` is not
+connected.
+
+In the deployment's `TopologyDefs.hpp` include
 `fprime-sensors/RpiCamera/Subtopology/SubtopologyTopologyDefs.hpp` and
 `fprime-sensors/RpiCamera/Subtopology/PingEntries.hpp`. Commands, events,
 telemetry, parameters, time and health are connected by the deployment's
@@ -253,8 +278,12 @@ pattern connections.
   size, stack size and priority of the instance; a project overrides it as
   it does any configuration.
 - `PingEntries.hpp`: the component thread does not answer a ping during a
-  capture. The limits (20 and 30 ping periods) suit the default
-  `FRAME_TIMEOUT` of 10 s at 1 Hz; raise them with a longer timeout.
+  capture, so the ping limits must exceed the longest capture:
+  `FRAME_TIMEOUT` plus opening and starting the camera and the encode
+  (about 1 s on a Raspberry Pi 5). The limits (20 and 30 ping periods)
+  cover the largest `FRAME_TIMEOUT`, 15 s, at 1 Hz; a deployment that pings
+  faster raises them in proportion. `Svc.Health` therefore sees a camera
+  call that does not return only after 20 s.
 - The process needs access to the camera devices (group `video` on
   Raspberry Pi OS).
 
@@ -274,7 +303,9 @@ add_fprime_subdirectory("<fprime-sensors>/RpiCamera/Subtopology/DataProductsConf
 before its deployment, or sets the two constants in its own
 `DataProductsConfig.fpp`. Size the buffer for the largest image the
 deployment takes: `IMAGE_SIZE_LIMIT` (or the automatic limit) plus the record
-and container overhead (less than 256 bytes). Because there is one bin, a 640 x 480
+and container overhead (less than 256 bytes). The pool is shared by every
+data product producer of the deployment: a request of any size takes one
+8 MiB buffer until its product is written. Because there is one bin, a 640 x 480
 image takes a buffer as large as a full-resolution one until it is written;
 bins per image size need a change to the standard subtopology.
 
@@ -301,8 +332,8 @@ Read at the start of each capture; a change applies to the next capture.
 | `CONTRAST` | F32 | 1.0 | 0.0 to 32.0 | 1.0: unchanged. |
 | `SATURATION` | F32 | 1.0 | 0.0 to 32.0 | 1.0: unchanged; 0.0: greyscale. |
 | `SHARPNESS` | F32 | 1.0 | 0.0 to 16.0 | 1.0: normal. |
-| `SETTLE_FRAMES` | U32 | 10 | any | Frames discarded before the kept one. |
-| `FRAME_TIMEOUT` | U32 | 10000 | 1 to 60000 | Milliseconds to wait for the kept frame. |
+| `SETTLE_FRAMES` | U32 | 10 | 0 to 1000 | Frames discarded before the kept one. |
+| `FRAME_TIMEOUT` | U32 | 10000 | 1 to 15000 | Milliseconds to wait for the kept frame. The upper end keeps a capture below the health ping limits (section 3.5). |
 | `IMAGE_SIZE_LIMIT` | U32 | 0 | 0, or 1024 to 67108864 | Largest JPEG in bytes the container is requested for; 0: `IMAGE_WIDTH x IMAGE_HEIGHT / 2 + 65536`. |
 
 The ranges are those of the libcamera controls and of JPEG. The camera may
@@ -320,8 +351,13 @@ exposure is off and few settle frames are needed.
 | `CaptureFailed` | warning high | reason, step, code | `TAKE_IMAGE` failed |
 | `InvalidSetting` | warning low | setting | A parameter is outside its range (before `CaptureFailed`) |
 
-`code` is the negative `errno` of the failing libcamera call, the libjpeg
-message code at `ENCODE`, else 0.
+`code` is 0 when no library call or frame check failed. A negative value is
+a negative `errno`: the return of the failing libcamera call, or one the
+camera interface sets itself (`-EINVAL`: size adjusted by the pipeline, or
+frame planes missing or short; `-ENOTSUP`: control not provided; `-EIO`:
+frame in error, or rows not taken by the encoder; `-EINTR`: the wait for
+the frame could not sleep; `-ENOSYS`: built without the camera libraries).
+A positive value, at `ENCODE` only, is the libjpeg message code.
 
 ### 4.4 Telemetry
 
@@ -352,9 +388,10 @@ See section 3.2.
 
 | Condition | Reason | Step | Container |
 | --- | --- | --- | --- |
-| Capture in progress | `BUSY` | `RECEIVE` | not requested |
+| Capture in progress, or no room in the component queue | `BUSY` | `RECEIVE` | not requested |
 | Parameter out of range | `INVALID_SETTING` | `SETTINGS` | not requested |
-| No camera listed | `NO_CAMERA` | `DETECT` | not requested |
+| No camera listed, or built without the camera libraries | `NO_CAMERA` | `DETECT` | not requested |
+| Camera library does not start | `CAMERA_ERROR` | `DETECT` | not requested |
 | Camera busy or failing | `CAMERA_ERROR` | `OPEN` to `FRAME` | not requested |
 | Size or control not provided | `CAMERA_ERROR` | `CONFIGURE`, `START` | not requested |
 | No frame in time | `TIMEOUT` | `FRAME` | not requested |
@@ -376,6 +413,14 @@ this component.
 - A camera detached during a capture ends it with `TIMEOUT` or
   `CAMERA_ERROR`, depending on when libcamera notices.
 - The frame wait polls every 5 ms, so a frame is noticed up to 5 ms late.
+- No ping is answered during a capture (section 3.5): the ranges of
+  `FRAME_TIMEOUT` and the ping limits belong together.
+- Memory: the component holds none of image size. During a capture
+  libcamera holds two frame buffers (section 3.3) and the container comes
+  from the pool of the data product services.
+- libcamera allocates and starts threads at every capture; the camera is
+  opened and closed per capture so that it is free between captures
+  (RPICAM-012).
 - `ImageCaptured` and the `OK` response mean the product was sent, not that
   it is on storage: `DpWriter` reports the file (`FileWritten`) or its
   failure.
@@ -409,7 +454,6 @@ every capture that nothing was written outside it.
 | `ContainerLayout` | 019 |
 | `BusyDuringCapture` | 010, 011 |
 | `QueueFull` | 010, 011 |
-| `RecoveryAfterFailure` | 012, 018 |
 | `RepeatedCaptures` | 012, 014 |
 | `Telemetry` | 014 |
 | `Ping` | 015 |

@@ -40,7 +40,14 @@ if (NOT RPICAMERA_BACKEND STREQUAL "NONE")
         endif()
     endforeach()
     if (NOT RPICAMERA_USE_LIBCAMERA)
-        message(STATUS "RpiCameraManager: libcamera or libjpeg not found; built without a camera (NO_CAMERA)")
+        # A cross-compiled build is meant for the camera: say so loudly
+        if (CMAKE_CROSSCOMPILING)
+            message(WARNING "RpiCameraManager: libcamera or libjpeg not found; built without a camera "
+                            "(every capture fails with NO_CAMERA). Set RPICAMERA_SYSROOT, or RPICAMERA_BACKEND "
+                            "to LIBCAMERA to make this an error")
+        else()
+            message(STATUS "RpiCameraManager: libcamera or libjpeg not found; built without a camera (NO_CAMERA)")
+        endif()
     endif()
 endif()
 

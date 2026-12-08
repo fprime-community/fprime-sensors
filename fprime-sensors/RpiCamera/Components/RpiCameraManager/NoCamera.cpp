@@ -3,6 +3,8 @@
 // \brief  Camera interface of a build without libcamera: lists no camera
 // ======================================================================
 
+#include <cerrno>
+
 #include "fprime-sensors/RpiCamera/Components/RpiCameraManager/Camera.hpp"
 
 namespace RpiCamera {
@@ -12,7 +14,8 @@ namespace {
 class NoCamera final : public Camera {
 public:
   Status detect(I32 &code) override {
-    static_cast<void>(code);
+    // Tells a build without the camera libraries from a detached camera
+    code = -ENOSYS;
     return Status::NO_CAMERA;
   }
   Status open(I32 &code) override { return this->detect(code); }
@@ -21,9 +24,11 @@ public:
     return this->detect(code);
   }
   Status start(I32 &code) override { return this->detect(code); }
-  Status waitFrame(U32 timeoutMs, U32 settleFrames, I32 &code) override {
+  Status waitFrame(U32 timeoutMs, U32 settleFrames, FrameInfo &frame,
+                   I32 &code) override {
     static_cast<void>(timeoutMs);
     static_cast<void>(settleFrames);
+    static_cast<void>(frame);
     return this->detect(code);
   }
   Status encode(U8 quality, U8 *data, FwSizeType capacity, FwSizeType &size,

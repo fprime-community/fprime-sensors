@@ -35,8 +35,9 @@ module RpiCamera {
         CONTRAST = 6
         SATURATION = 7
         SHARPNESS = 8
-        FRAME_TIMEOUT = 9
-        IMAGE_SIZE_LIMIT = 10
+        SETTLE_FRAMES = 9
+        FRAME_TIMEOUT = 10
+        IMAGE_SIZE_LIMIT = 11
     }
 
     @ What an image data product says about its image
@@ -44,8 +45,8 @@ module RpiCamera {
         width: U32 @< Image width in pixels
         height: U32 @< Image height in pixels
         quality: U8 @< JPEG quality the image was encoded with
-        exposureTime: U32 @< EXPOSURE_TIME of the capture in microseconds; 0: chosen by the camera
-        analogGain: F32 @< ANALOG_GAIN of the capture; 0: chosen by the camera
+        exposureTime: U32 @< Exposure time of the frame in microseconds, as the camera reports it; 0: not reported
+        analogGain: F32 @< Analog gain of the frame, as the camera reports it; 0: not reported
     }
 
     @ Captures JPEG images from a Raspberry Pi camera through libcamera and emits them as data products
@@ -92,7 +93,7 @@ module RpiCamera {
         event CaptureFailed(
             reason: FailReason @< Why the capture failed
             step: FailStep @< Step that failed
-            code: I32 @< Return code of the failing library call; else 0
+            code: I32 @< Negative errno of the failing camera step, or the positive libjpeg message code at ENCODE; else 0
         ) severity warning high format "Capture failed: {} at {} code {}"
 
         @ A capture found a parameter outside its range
@@ -167,10 +168,10 @@ module RpiCamera {
         @ Sharpness, 0.0 to 16.0; 1.0 is the camera's normal sharpening
         param SHARPNESS: F32 default 1.0
 
-        @ Frames discarded before the kept one, while exposure and white balance settle
+        @ Frames discarded before the kept one, while exposure and white balance settle, 0 to 1000
         param SETTLE_FRAMES: U32 default 10
 
-        @ Longest wait for the kept frame in milliseconds, 1 to 60000
+        @ Longest wait for the kept frame in milliseconds, 1 to 15000
         param FRAME_TIMEOUT: U32 default 10000
 
         @ Largest JPEG in bytes the container is requested for, 1024 to 67108864;

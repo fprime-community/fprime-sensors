@@ -19,7 +19,7 @@ HASH = struct.Struct(">I")
 RECORD_ID = struct.Struct(">I")
 IMAGE_INFO = struct.Struct(">IIBIf")  # width, height, quality, exposureTime, analogGain
 COUNT = struct.Struct(">Q")
-PACKET_DESCRIPTOR_DP = 3
+PACKET_DESCRIPTOR_DP = 5  # ComCfg.Apid.FW_PACKET_DP
 
 
 def extract(path):
