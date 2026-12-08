@@ -1,0 +1,45 @@
+// ======================================================================
+// \title  NoCamera.cpp
+// \brief  Camera interface of a build without libcamera: lists no camera
+// ======================================================================
+
+#include "fprime-sensors/RpiCamera/Components/RpiCameraManager/Camera.hpp"
+
+namespace RpiCamera {
+
+namespace {
+
+class NoCamera final : public Camera {
+  public:
+    Status detect(I32& code) override {
+        static_cast<void>(code);
+        return Status::NO_CAMERA;
+    }
+    Status open(I32& code) override { return this->detect(code); }
+    Status configure(const CameraSettings& settings, I32& code) override {
+        static_cast<void>(settings);
+        return this->detect(code);
+    }
+    Status start(I32& code) override { return this->detect(code); }
+    Status waitFrame(U32 timeoutMs, U32 settleFrames, I32& code) override {
+        static_cast<void>(timeoutMs);
+        static_cast<void>(settleFrames);
+        return this->detect(code);
+    }
+    Status encode(U8 quality, ImageSink& sink, I32& code) override {
+        static_cast<void>(quality);
+        static_cast<void>(sink);
+        return this->detect(code);
+    }
+    void stop() override {}
+    void close() override {}
+};
+
+}  // namespace
+
+Camera& getCamera() {
+    static NoCamera camera;
+    return camera;
+}
+
+}  // namespace RpiCamera
