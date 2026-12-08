@@ -50,7 +50,10 @@ module Rfm9X {
         DBM_20 = 20
     }
 
-    @ Radio mode associated with a configuration failure, mirroring LoRa.
+    @ Mode argument of the ConfigurationFailed event. The implementation only
+    @ ever reports Receive (Rfm9XManager.cpp's flushPendingOutputs): every
+    @ bring-up failure is a failure to reach continuous receive. Transmit is
+    @ declared but never emitted.
     enum Rfm9XMode : U8 {
         Transmit
         Receive
@@ -64,8 +67,9 @@ module Rfm9X {
         RADIO_FAULT
         @ Local pending-transmit hold was full (comStatusOut unconnected)
         QUEUE_FULL
-        @ Radio not READY, a transmit is already active, the channel is busy,
-        @ downlink is disabled, or transmission is otherwise blocked
+        @ Declared but never emitted: the not-ready path in dataIn_handler
+        @ sets m_comResumeNeeded without an event, because a WARNING_HI there
+        @ re-enters ComQueue and can reorder ground DATA chunks.
         NOT_READY
     }
 
@@ -91,7 +95,8 @@ module Rfm9X {
         DISABLED
     }
 
-    @ Communication adapter (Svc.Com interface) for an RFM9XHCW radio on SPI.
+    @ Communication adapter (Svc.Com interface) for an RFM9X / RFM95W
+    @ (SX1276/8) LoRa radio on SPI.
     passive component Rfm9XManager {
         @ Import the communication interface
         import Svc.Com
@@ -165,7 +170,10 @@ module Rfm9X {
         @ band without needing a stored parameter or a test-only component.
         param FREQUENCY_HZ: U32 default ManagerCfg.DEFAULT_FREQUENCY_HZ id 3
 
-        @ HCW transmitter power configuration, including PA boost when needed.
+        @ Nominal output power on the PA_BOOST pin. One value programs
+        @ RegPaConfig, RegOcp, and RegPaDac together (see
+        @ Rfm9XRadio.hpp's getTxPowerSetting); DBM_20 additionally selects
+        @ the high-power PaDac setting and a raised overcurrent trim.
         param TX_POWER: Rfm9XTxPower default Rfm9XTxPower.DBM_13 id 4
 
         # ----------------------------------------------------------------------
