@@ -27,9 +27,12 @@ constexpr F32 MAX_SATURATION = 32.0F; //!< libcamera Saturation is 0.0 to 32.0
 constexpr F32 MAX_SHARPNESS = 16.0F;  //!< libcamera Sharpness is 0.0 to 16.0
 //! Milliseconds. No ping is answered during a capture: the longest capture
 //! must stay below the health ping limits of the deployment. 15 s plus open,
-//! start and encode stays below the WARN limit of Subtopology/PingEntries.hpp.
+//! start and encode stays below the WARN limit (25 periods) of
+//! Subtopology/PingEntries.hpp.
 constexpr U32 MAX_FRAME_TIMEOUT_MS = 15000;
-//! More frames than this cannot arrive within MAX_FRAME_TIMEOUT_MS
+//! Upper end of SETTLE_FRAMES. At 30 frames per second 1000 frames already
+//! take longer than MAX_FRAME_TIMEOUT_MS; a faster sensor mode can deliver
+//! them.
 constexpr U32 MAX_SETTLE_FRAMES = 1000;
 constexpr U32 MIN_IMAGE_SIZE_LIMIT =
     1024; //!< Below this no JPEG header and image fit
@@ -284,10 +287,10 @@ RpiCameraManager::fillContainer(const CaptureSettings &settings,
   // functions produce, in the same order:
   //
   // clang-format off
-  //   data area: | id | ImageInfo | id | count | JPEG ... |
-  //              |<- ImageInfoRecord ->|<---- JpegRecord ---->|
-  //              ^ 0                   ^ INFO_RECORD_SIZE
-  //                                               ^ JPEG_OFFSET
+  //   data area: | id | ImageInfo       | id | count | JPEG ... |
+  //              |<-- ImageInfoRecord ->|<----- JpegRecord ---->|
+  //              ^ 0                    ^ INFO_RECORD_SIZE
+  //                                                  ^ JPEG_OFFSET
   // clang-format on
   //
   // What a maintainer must keep true: ImageInfoRecord is serialized first and

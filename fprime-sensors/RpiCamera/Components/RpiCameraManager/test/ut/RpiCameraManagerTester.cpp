@@ -20,8 +20,10 @@ constexpr FwSizeType INFO_RECORD_SIZE =
     sizeof(FwDpIdType) + ImageInfo::SERIALIZED_SIZE;
 constexpr FwSizeType JPEG_OFFSET =
     INFO_RECORD_SIZE + sizeof(FwDpIdType) + sizeof(FwSizeStoreType);
-constexpr FwDpIdType CONTAINER_ID =
-    0; //!< Image, with the base id 0 of the tester
+//! Base id of the component under test: not 0, so that an id written without
+//! it is seen
+constexpr FwDpIdType ID_BASE = 0x1200;
+constexpr FwDpIdType CONTAINER_ID = ID_BASE; //!< Image
 constexpr FwDpPriorityType CONTAINER_PRIORITY = 10;
 // Buffer manager stand-in
 constexpr FwSizeType GUARD_SIZE =
@@ -43,6 +45,8 @@ RpiCameraManagerTester::RpiCameraManagerTester()
       component("RpiCameraManager") {
   this->initComponents();
   this->connectPorts();
+  this->setIdBase(ID_BASE);
+  this->component.setIdBase(ID_BASE);
   this->component.configure(this->m_camera);
   this->setNominal();
   this->setTestTime(Fw::Time(TimeBase::TB_WORKSTATION_TIME, 1234, 567));
@@ -163,8 +167,8 @@ void RpiCameraManagerTester::assertSuccess(U32 width, U32 height) {
   this->m_expectedCaptured++;
   const FwSizeType size = this->m_camera.imageSize;
   ASSERT_CMD_RESPONSE_SIZE(1);
-  ASSERT_CMD_RESPONSE(0, RpiCameraManager::OPCODE_TAKE_IMAGE, this->m_cmdSeq,
-                      Fw::CmdResponse::OK);
+  ASSERT_CMD_RESPONSE(0, ID_BASE + RpiCameraManager::OPCODE_TAKE_IMAGE,
+                      this->m_cmdSeq, Fw::CmdResponse::OK);
   ASSERT_EVENTS_SIZE(2);
   ASSERT_EVENTS_CaptureStarted_SIZE(1);
   ASSERT_EVENTS_ImageCaptured_SIZE(1);
@@ -217,8 +221,9 @@ void RpiCameraManagerTester::assertSuccess(U32 width, U32 height) {
   ASSERT_EQ(deserializer.setBuffLen(JPEG_OFFSET), Fw::FW_SERIALIZE_OK);
   FwDpIdType recordId = 0xFFFF;
   ASSERT_EQ(deserializer.deserializeTo(recordId), Fw::FW_SERIALIZE_OK);
-  ASSERT_EQ(recordId, static_cast<FwDpIdType>(
-                          RpiCameraManager::RecordId::ImageInfoRecord));
+  ASSERT_EQ(recordId,
+            static_cast<FwDpIdType>(
+                ID_BASE + RpiCameraManager::RecordId::ImageInfoRecord));
   ImageInfo info;
   ASSERT_EQ(deserializer.deserializeTo(info), Fw::FW_SERIALIZE_OK);
   ASSERT_EQ(info.get_width(), width);
@@ -228,8 +233,8 @@ void RpiCameraManagerTester::assertSuccess(U32 width, U32 height) {
   ASSERT_EQ(info.get_exposureTime(), this->m_camera.frameInfo.exposureTime);
   ASSERT_EQ(info.get_analogGain(), this->m_camera.frameInfo.analogGain);
   ASSERT_EQ(deserializer.deserializeTo(recordId), Fw::FW_SERIALIZE_OK);
-  ASSERT_EQ(recordId,
-            static_cast<FwDpIdType>(RpiCameraManager::RecordId::JpegRecord));
+  ASSERT_EQ(recordId, static_cast<FwDpIdType>(
+                          ID_BASE + RpiCameraManager::RecordId::JpegRecord));
   FwSizeType count = 0;
   ASSERT_EQ(deserializer.deserializeSize(count), Fw::FW_SERIALIZE_OK);
   ASSERT_EQ(count, size);
@@ -254,8 +259,8 @@ void RpiCameraManagerTester::assertFailure(FailReason reason, FailStep step,
                                            I32 code, bool cameraUsed) {
   this->m_expectedFailed++;
   ASSERT_CMD_RESPONSE_SIZE(1);
-  ASSERT_CMD_RESPONSE(0, RpiCameraManager::OPCODE_TAKE_IMAGE, this->m_cmdSeq,
-                      Fw::CmdResponse::EXECUTION_ERROR);
+  ASSERT_CMD_RESPONSE(0, ID_BASE + RpiCameraManager::OPCODE_TAKE_IMAGE,
+                      this->m_cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
   ASSERT_EVENTS_CaptureStarted_SIZE(1);
   ASSERT_EVENTS_CaptureFailed_SIZE(1);
   ASSERT_EVENTS_CaptureFailed(0, reason, step, code);
@@ -354,7 +359,7 @@ void RpiCameraManagerTester::testSettingsApplied() {
   this->paramSet_JPEG_QUALITY(12, Fw::ParamValid::VALID);
   this->paramSend_JPEG_QUALITY(TEST_INSTANCE_ID, 1);
   ASSERT_CMD_RESPONSE_SIZE(1);
-  ASSERT_CMD_RESPONSE(0, RpiCameraManager::OPCODE_JPEG_QUALITY_SET, 1,
+  ASSERT_CMD_RESPONSE(0, ID_BASE + RpiCameraManager::OPCODE_JPEG_QUALITY_SET, 1,
                       Fw::CmdResponse::OK);
   this->takeImage();
   this->assertSuccess(4608, 2592);
@@ -538,9 +543,12 @@ void RpiCameraManagerTester::testSettingLimits() {
 }
 
 void RpiCameraManagerTester::testNoCamera() {
+  // The code is carried: -ENOSYS (-38) tells a build without the camera
+  // libraries from a detached camera
   this->m_camera.status[FakeCamera::DETECT] = Camera::Status::NO_CAMERA;
+  this->m_camera.code[FakeCamera::DETECT] = -38;
   this->takeImage();
-  this->assertFailure(FailReason::NO_CAMERA, FailStep::DETECT, 0);
+  this->assertFailure(FailReason::NO_CAMERA, FailStep::DETECT, -38);
   // Nothing after detect is asked of the camera, which is still released
   ASSERT_EQ(this->m_camera.logSize, 3U);
   ASSERT_EQ(this->m_camera.log[0], FakeCamera::DETECT);
@@ -583,7 +591,8 @@ void RpiCameraManagerTester::testCameraErrors() {
 
 void RpiCameraManagerTester::testFrameTimeout() {
   this->m_camera.status[FakeCamera::WAIT_FRAME] = Camera::Status::TIMEOUT;
-  this->captureFails(FailReason::TIMEOUT, FailStep::FRAME, 0);
+  this->m_camera.code[FakeCamera::WAIT_FRAME] = -7;
+  this->captureFails(FailReason::TIMEOUT, FailStep::FRAME, -7);
 }
 
 void RpiCameraManagerTester::testNoContainer() {
@@ -689,7 +698,7 @@ void RpiCameraManagerTester::testContainerLayout() {
   std::vector<U8> standardStorage(static_cast<size_t>(sent.getSize()),
                                   BUFFER_FILL);
   const Fw::Buffer standardBuffer(standardStorage.data(), sent.getSize());
-  RpiCameraManager::DpContainer standard(CONTAINER_ID, standardBuffer, 0);
+  RpiCameraManager::DpContainer standard(CONTAINER_ID, standardBuffer, ID_BASE);
   const ImageInfo info(1920, 1080, 77, 12345, 3.5F);
   ASSERT_EQ(standard.serializeRecord_ImageInfoRecord(info),
             Fw::FW_SERIALIZE_OK);
@@ -712,7 +721,7 @@ void RpiCameraManagerTester::testBusyDuringCapture() {
     ASSERT_TRUE(this->component.m_busy);
     this->sendCmd_TAKE_IMAGE(TEST_INSTANCE_ID, 999);
     ASSERT_CMD_RESPONSE_SIZE(1);
-    ASSERT_CMD_RESPONSE(0, RpiCameraManager::OPCODE_TAKE_IMAGE, 999,
+    ASSERT_CMD_RESPONSE(0, ID_BASE + RpiCameraManager::OPCODE_TAKE_IMAGE, 999,
                         Fw::CmdResponse::EXECUTION_ERROR);
     ASSERT_EVENTS_CaptureFailed_SIZE(1);
     ASSERT_EVENTS_CaptureFailed(0, FailReason::BUSY, FailStep::RECEIVE, 0);
@@ -726,8 +735,8 @@ void RpiCameraManagerTester::testBusyDuringCapture() {
   ASSERT_EQ(busyResponses, 1U);
   // The first capture is not disturbed
   ASSERT_CMD_RESPONSE_SIZE(2);
-  ASSERT_CMD_RESPONSE(1, RpiCameraManager::OPCODE_TAKE_IMAGE, this->m_cmdSeq,
-                      Fw::CmdResponse::OK);
+  ASSERT_CMD_RESPONSE(1, ID_BASE + RpiCameraManager::OPCODE_TAKE_IMAGE,
+                      this->m_cmdSeq, Fw::CmdResponse::OK);
   ASSERT_EVENTS_CaptureStarted_SIZE(1);
   ASSERT_EVENTS_ImageCaptured_SIZE(1);
   ASSERT_EVENTS_ImageCaptured(0, 1920, 1080, this->m_camera.imageSize);
@@ -754,8 +763,8 @@ void RpiCameraManagerTester::testQueueFull() {
   this->m_cmdSeq++;
   this->sendCmd_TAKE_IMAGE(TEST_INSTANCE_ID, this->m_cmdSeq);
   ASSERT_CMD_RESPONSE_SIZE(1);
-  ASSERT_CMD_RESPONSE(0, RpiCameraManager::OPCODE_TAKE_IMAGE, this->m_cmdSeq,
-                      Fw::CmdResponse::EXECUTION_ERROR);
+  ASSERT_CMD_RESPONSE(0, ID_BASE + RpiCameraManager::OPCODE_TAKE_IMAGE,
+                      this->m_cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
   ASSERT_EVENTS_CaptureStarted_SIZE(0);
   ASSERT_EVENTS_CaptureFailed_SIZE(1);
   ASSERT_EVENTS_CaptureFailed(0, FailReason::BUSY, FailStep::RECEIVE, 0);

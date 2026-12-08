@@ -49,11 +49,11 @@ void jpegNoMessage(j_common_ptr cinfo) { static_cast<void>(cinfo); }
 //! past it
 struct JpegDestination {
   jpeg_destination_mgr base;
-  JOCTET *data;     //!< Memory that receives the JPEG
-  size_t capacity;  //!< Size of that memory
-  bool full;        //!< The memory is full; libjpeg writes to spill since
-  bool overflow;    //!< spill was filled at least once
-  JOCTET spill[64]; //!< Receives what does not fit; its content is discarded
+  JOCTET *data;      //!< Memory that receives the JPEG
+  size_t capacity;   //!< Size of that memory
+  bool full;         //!< The memory is full; libjpeg writes to spill since
+  bool spillWrapped; //!< spill was filled and reused at least once
+  JOCTET spill[64];  //!< Receives what does not fit; its content is discarded
 };
 
 void jpegInitDestination(j_compress_ptr cinfo) {
@@ -74,7 +74,7 @@ boolean jpegEmptyOutputBuffer(j_compress_ptr cinfo) {
   // starts with it
   JpegDestination *dest = reinterpret_cast<JpegDestination *>(cinfo->dest);
   if (dest->full) {
-    dest->overflow = true;
+    dest->spillWrapped = true;
   }
   dest->full = true;
   dest->base.next_output_byte = dest->spill;
@@ -557,7 +557,7 @@ private:
     dest.data = data;
     dest.capacity = static_cast<size_t>(capacity);
     dest.full = false;
-    dest.overflow = false;
+    dest.spillWrapped = false;
     cinfo.dest = &dest.base;
 
     cinfo.image_width = this->m_width;
@@ -603,14 +603,15 @@ private:
       }
     }
     jpeg_finish_compress(&cinfo);
-    // Once full, free_in_buffer counts the room left in spill
-    const bool spilled =
+    // Too large when any byte went to spill: spill was reused, or is partly
+    // used (once full, free_in_buffer counts the room left in spill)
+    const bool tooLarge =
         dest.full &&
-        (dest.overflow || (dest.base.free_in_buffer < sizeof(dest.spill)));
+        (dest.spillWrapped || (dest.base.free_in_buffer < sizeof(dest.spill)));
     const size_t written =
         dest.full ? dest.capacity : (dest.capacity - dest.base.free_in_buffer);
     jpeg_destroy_compress(&cinfo);
-    if (spilled) {
+    if (tooLarge) {
       return Status::TOO_LARGE;
     }
     size = static_cast<FwSizeType>(written);

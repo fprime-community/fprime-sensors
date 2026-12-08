@@ -130,8 +130,8 @@ image. The component instead:
    front of the JPEG, and sets the data size of the container.
 
 ```text
-data area: | id | ImageInfo | id | count | JPEG ... |
-           |<- ImageInfoRecord ->|<---- JpegRecord ---->|
+data area: | id | ImageInfo       | id | count | JPEG ... |
+           |<-- ImageInfoRecord ->|<----- JpegRecord ---->|
 ```
 
 The bytes are those the generated functions produce; only the order of
@@ -140,6 +140,12 @@ size, and on the record header layout of the generated code (`FwDpIdType`
 id, count as `FwSizeStoreType`). The unit test `ContainerLayout` fills a
 second container with the generated functions and compares the two byte for
 byte, so a change of that layout in F Prime fails the test.
+
+The element count of `JpegRecord` is a `FwSizeStoreType`. A JPEG larger than
+that type can count fails with `IMAGE_TOO_LARGE`, whatever the size of the
+container. With the default configuration (64 bits) this is not reached; a
+project that sets `FwSizeStoreType` to `U16` cannot store an image above
+65535 bytes.
 
 **Buffer ownership.**
 
@@ -207,7 +213,11 @@ has neither installed. On Raspberry Pi OS:
 
 A `NoCamera` build fails every capture with `NO_CAMERA` at `DETECT` and
 code `-ENOSYS` (-38); a detached camera gives code 0. With `AUTO`, CMake
-warns when it falls back to `NoCamera` in a cross-compiled build. Developed
+warns when it falls back to `NoCamera` in a cross-compiled build; a native
+build falls back without a warning. A deployment that flies the camera sets
+`RPICAMERA_BACKEND=LIBCAMERA` (`fprime-util generate
+-DRPICAMERA_BACKEND=LIBCAMERA`) so that missing libraries fail the build.
+Developed
 and tested with libcamera 0.7 and libjpeg-turbo 2.1 (Raspberry Pi OS
 trixie); libcamera has no stable API, so another version may need changes
 in `LibcameraCamera.cpp`.
@@ -280,10 +290,13 @@ pattern connections.
 - `PingEntries.hpp`: the component thread does not answer a ping during a
   capture, so the ping limits must exceed the longest capture:
   `FRAME_TIMEOUT` plus opening and starting the camera and the encode
-  (about 1 s on a Raspberry Pi 5). The limits (20 and 30 ping periods)
-  cover the largest `FRAME_TIMEOUT`, 15 s, at 1 Hz; a deployment that pings
+  (about 1 s on a Raspberry Pi 5; more on a slower board or a loaded
+  system, where the wait itself also runs longer). `Svc.Health` warns 24
+  periods and declares the component dead 34 periods after a ping that is
+  not answered. The limits (25 and 35 ping periods) cover the largest
+  `FRAME_TIMEOUT`, 15 s, at 1 Hz with 9 s to spare; a deployment that pings
   faster raises them in proportion. `Svc.Health` therefore sees a camera
-  call that does not return only after 20 s.
+  call that does not return only after 24 s.
 - The process needs access to the camera devices (group `video` on
   Raspberry Pi OS).
 
@@ -342,6 +355,14 @@ the camera does not take fails the capture at `START` or is clamped by the
 camera pipeline. With `EXPOSURE_TIME` and `ANALOG_GAIN` both set, automatic
 exposure is off and few settle frames are needed.
 
+`SETTLE_FRAMES + 1` frames must arrive within `FRAME_TIMEOUT`, and a frame
+lasts at least its exposure time. A fixed `EXPOSURE_TIME` above about
+`FRAME_TIMEOUT / (SETTLE_FRAMES + 1)`, or more settle frames than the camera
+delivers in `FRAME_TIMEOUT` (about 450 in 15 s at 30 frames per second),
+passes the range check and ends the capture with `TIMEOUT` at `FRAME` after
+the full wait. For a long exposure set `SETTLE_FRAMES` to 0; an exposure of
+15 s or more cannot be taken.
+
 ### 4.3 Events
 
 | Event | Severity | Arguments | When |
@@ -397,7 +418,7 @@ See section 3.2.
 | No frame in time | `TIMEOUT` | `FRAME` | not requested |
 | No buffer of the size in the pool | `NO_CONTAINER` | `CONTAINER` | none obtained |
 | Buffer handed out with no room for an image | `NO_CONTAINER` | `CONTAINER` | returned |
-| JPEG larger than the container | `IMAGE_TOO_LARGE` | `ENCODE` | returned |
+| JPEG larger than the container, or than `FwSizeStoreType` can count | `IMAGE_TOO_LARGE` | `ENCODE` | returned |
 | Encoder failure | `CAMERA_ERROR` | `ENCODE` | returned |
 
 No failed capture sends a product. Failures after the product is sent
