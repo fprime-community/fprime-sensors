@@ -15,12 +15,6 @@ from fprime_gds.common.testing_fw import predicates
 CAPTURE_TIMEOUT_S = 30
 
 
-def pytest_addoption_safe(parser):
-    """Options of this file; registered by conftest.py beside it"""
-    parser.addoption("--rpicam-instance", default="rpiCamera", help="qualified name of the RpiCameraManager instance")
-    parser.addoption("--rpicam-dir", default="/tmp", help="directory on the target the images are written to")
-
-
 @pytest.fixture
 def camera(request):
     return request.config.getoption("--rpicam-instance")

@@ -481,6 +481,35 @@ void RpiCameraManagerTester::testBusyDuringCapture() {
     this->assertSuccess(second.c_str(), 1920, 1080);
 }
 
+void RpiCameraManagerTester::testQueueFull() {
+    const std::string file = this->path("full.jpg");
+    const FwSizeType depth = TEST_INSTANCE_QUEUE_DEPTH;
+    // Pings fill the queue: there is no room for the capture
+    for (FwSizeType i = 0; i < depth; i++) {
+        this->invoke_to_pingIn(0, static_cast<U32>(i));
+    }
+    ASSERT_EQ(this->component.m_queue.getMessagesAvailable(), depth);
+    this->m_cmdSeq++;
+    this->sendCmd_TAKE_IMAGE(TEST_INSTANCE_ID, this->m_cmdSeq, Fw::CmdStringArg(file.c_str()));
+    ASSERT_CMD_RESPONSE_SIZE(1);
+    ASSERT_CMD_RESPONSE(0, RpiCameraManager::OPCODE_TAKE_IMAGE, this->m_cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+    ASSERT_EVENTS_CaptureStarted_SIZE(0);
+    ASSERT_EVENTS_CaptureFailed_SIZE(1);
+    ASSERT_EVENTS_CaptureFailed(0, FailReason::BUSY, FailStep::RECEIVE, 0);
+    ASSERT_TLM_CaptureFailures_SIZE(1);
+    ASSERT_TLM_CaptureFailures(0, 1);
+    ASSERT_EQ(this->m_camera.logSize, 0U);
+    ASSERT_FALSE(fileExists(file.c_str()));
+    // The refused command does not leave the component busy
+    ASSERT_FALSE(this->component.m_busy);
+    this->m_expectedFailed++;
+    this->dispatchAll();
+    ASSERT_from_pingOut_SIZE(depth);
+    this->setNominal();
+    this->takeImage(file.c_str());
+    this->assertSuccess(file.c_str(), 1920, 1080);
+}
+
 void RpiCameraManagerTester::testRecoveryAfterFailure() {
     const std::string file = this->path("recovery.jpg");
     for (U32 call = FakeCamera::DETECT; call <= FakeCamera::ENCODE; call++) {

@@ -1,7 +1,6 @@
 """Command-line options of the RpiCameraManager integration tests"""
 
-from rpi_camera_manager_test import pytest_addoption_safe
-
 
 def pytest_addoption(parser):
-    pytest_addoption_safe(parser)
+    parser.addoption("--rpicam-instance", default="rpiCamera", help="qualified name of the RpiCameraManager instance")
+    parser.addoption("--rpicam-dir", default="/tmp", help="directory on the target the images are written to")

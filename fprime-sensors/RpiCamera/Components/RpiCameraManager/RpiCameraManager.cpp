@@ -95,16 +95,22 @@ void RpiCameraManager::pingIn_handler(FwIndexType portNum, U32 key) {
 
 void RpiCameraManager::TAKE_IMAGE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& fileName) {
     // Guarded command: the component guard is held
-    if (this->m_busy) {
-        this->log_WARNING_HI_CaptureFailed(FailReason::BUSY, FailStep::RECEIVE, 0);
-        this->m_failed++;
-        this->tlmWrite_CaptureFailures(this->m_failed);
-        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+    // A queue without room (pings waiting behind a capture) refuses the command as well:
+    // the capture message must not be the one that overflows the queue
+    if (this->m_busy || (this->m_queue.getMessagesAvailable() >= this->m_queue.getDepth())) {
+        this->refuse(opCode, cmdSeq);
         return;
     }
     this->m_busy = true;
     this->log_ACTIVITY_LO_CaptureStarted(fileName);
     this->capture_internalInterfaceInvoke(opCode, cmdSeq, fileName);
+}
+
+void RpiCameraManager::refuse(FwOpcodeType opCode, U32 cmdSeq) {
+    this->log_WARNING_HI_CaptureFailed(FailReason::BUSY, FailStep::RECEIVE, 0);
+    this->m_failed++;
+    this->tlmWrite_CaptureFailures(this->m_failed);
+    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
 }
 
 void RpiCameraManager::capture_internalInterfaceHandler(FwOpcodeType opCode,

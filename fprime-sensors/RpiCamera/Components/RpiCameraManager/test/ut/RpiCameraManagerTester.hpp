@@ -38,6 +38,10 @@ class RpiCameraManagerTester final : public RpiCameraManagerGTestBase {
     void testEmptyImage();
     void testOverwrite();
     void testBusyDuringCapture();
+
+    //! RPICAM-010, 011: a queue with no room refuses the capture and does not stay busy
+    void testQueueFull();
+
     void testRecoveryAfterFailure();
     void testRepeatedCaptures();
     void testTelemetry();

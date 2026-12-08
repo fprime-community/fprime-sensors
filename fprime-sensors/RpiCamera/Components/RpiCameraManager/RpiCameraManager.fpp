@@ -51,7 +51,7 @@ module RpiCamera {
         @ Health ping reply
         output port pingOut: Svc.Ping
 
-        @ Work of one capture, on the component thread
+        @ Work of one capture, on the component thread.
         internal port capture(
             opCode: FwOpcodeType @< Opcode of the command the capture answers
             cmdSeq: U32 @< Sequence number of that command

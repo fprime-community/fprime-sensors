@@ -77,7 +77,10 @@ sequenceDiagram
   thread, tests and sets the busy flag under the component guard, emits
   `CaptureStarted` and sends the internal port `capture` to the component
   thread. A command that finds the flag set is refused there (`BUSY`), so
-  at most one `capture` message is ever queued.
+  at most one `capture` message is ever queued. A command that finds the
+  queue without room (pings waiting behind a capture) is refused the same
+  way. `Svc.Health` keeps at most one ping outstanding, so a queue size of
+  2 or more always has room.
 - The busy flag and the two counters are written under the guard; the
   capture itself runs without it.
 - The steps run in the order of the `FailStep` enumeration. The first
@@ -97,11 +100,13 @@ build without libcamera. Unit tests hand in a scripted substitute.
 
 `LibcameraCamera`:
 
-- asks for one YUV420 stream of the requested size (still-capture role).
+- asks for one YUV420 stream of the requested size.
   A size the camera pipeline adjusts is refused (`CAMERA_ERROR` at
   `CONFIGURE`, `-EINVAL`): the image is never silently another size;
 - sets exposure time, analog gain, brightness, contrast, saturation and
-  sharpness as libcamera controls when the stream starts. A value that
+  sharpness as libcamera controls when the stream starts. A fixed exposure
+  time or gain also sets the exposure or gain mode to manual (libcamera 0.5
+  and later ignore the value otherwise). A value that
   means "unchanged" (see section 4) is not sent. A control the camera does
   not have is refused (`CAMERA_ERROR` at `START`, `-ENOTSUP`);
 - discards `SETTLE_FRAMES` frames, keeps the next, and limits the wait
@@ -261,6 +266,7 @@ libcamera; files are real files in a temporary directory.
 | `EmptyImage` | 006, 009 |
 | `Overwrite` | 001 |
 | `BusyDuringCapture` | 010, 011 |
+| `QueueFull` | 010, 011 |
 | `RecoveryAfterFailure` | 012 |
 | `RepeatedCaptures` | 012, 014 |
 | `Telemetry` | 014 |

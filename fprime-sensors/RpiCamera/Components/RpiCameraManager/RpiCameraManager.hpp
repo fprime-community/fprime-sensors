@@ -85,6 +85,9 @@ class RpiCameraManager final : public RpiCameraManagerComponentBase {
                                           const Fw::InternalInterfaceString& fileName  //!< The image file
                                           ) override;
 
+    //! Refuse a TAKE_IMAGE with reason BUSY. The component guard is held.
+    void refuse(FwOpcodeType opCode, U32 cmdSeq);
+
     //! Step SETTINGS: read the parameters and check their ranges
     StepResult readSettings(CaptureSettings& settings);
 
