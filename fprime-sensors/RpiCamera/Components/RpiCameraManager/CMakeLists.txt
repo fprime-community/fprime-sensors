@@ -4,7 +4,7 @@
 # The camera interface is built on libcamera and libjpeg (Raspberry Pi OS
 # packages libcamera-dev and libjpeg62-turbo-dev), found on the host or in the
 # sysroot of the toolchain. RPICAMERA_SYSROOT names a directory that holds the
-# unpacked packages when they are in neither.
+# unpacked packages when they are in neither; it is then the only place searched.
 #
 # RPICAMERA_BACKEND selects the interface:
 #   AUTO       libcamera when the libraries are found, else NONE (default)
@@ -20,14 +20,26 @@ endif()
 
 set(RPICAMERA_USE_LIBCAMERA OFF)
 if (NOT RPICAMERA_BACKEND STREQUAL "NONE")
-    file(GLOB RPICAMERA_ARCH_DIRS "${RPICAMERA_SYSROOT}/usr/include/*-linux-gnu" "${RPICAMERA_SYSROOT}/usr/lib/*-linux-gnu")
-    find_path(RPICAMERA_LIBCAMERA_INCLUDE libcamera/libcamera.h
-        HINTS "${RPICAMERA_SYSROOT}/usr/include/libcamera" PATH_SUFFIXES libcamera)
-    find_path(RPICAMERA_JPEG_INCLUDE jpeglib.h HINTS "${RPICAMERA_SYSROOT}/usr/include")
-    find_path(RPICAMERA_JCONFIG_INCLUDE jconfig.h HINTS ${RPICAMERA_ARCH_DIRS} "${RPICAMERA_SYSROOT}/usr/include")
-    find_library(RPICAMERA_LIBCAMERA_LIBRARY camera HINTS ${RPICAMERA_ARCH_DIRS})
-    find_library(RPICAMERA_LIBCAMERA_BASE_LIBRARY camera-base HINTS ${RPICAMERA_ARCH_DIRS})
-    find_library(RPICAMERA_JPEG_LIBRARY jpeg HINTS ${RPICAMERA_ARCH_DIRS})
+    if (RPICAMERA_SYSROOT)
+        # Search the named directory only: neither the host nor the toolchain's
+        # sysroot (a toolchain may re-root every other search path into it)
+        file(GLOB RPICAMERA_ARCH_INCLUDES "${RPICAMERA_SYSROOT}/usr/include/*-linux-gnu")
+        file(GLOB RPICAMERA_ARCH_LIBS "${RPICAMERA_SYSROOT}/usr/lib/*-linux-gnu")
+        set(RPICAMERA_FIND_INCLUDE PATHS "${RPICAMERA_SYSROOT}/usr/include" ${RPICAMERA_ARCH_INCLUDES}
+            NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+        set(RPICAMERA_FIND_LIBRARY PATHS ${RPICAMERA_ARCH_LIBS} "${RPICAMERA_SYSROOT}/usr/lib"
+            NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    else()
+        # Default search: the host, or the sysroot of the toolchain when cross-compiling
+        set(RPICAMERA_FIND_INCLUDE "")
+        set(RPICAMERA_FIND_LIBRARY "")
+    endif()
+    find_path(RPICAMERA_LIBCAMERA_INCLUDE libcamera/libcamera.h PATH_SUFFIXES libcamera ${RPICAMERA_FIND_INCLUDE})
+    find_path(RPICAMERA_JPEG_INCLUDE jpeglib.h ${RPICAMERA_FIND_INCLUDE})
+    find_path(RPICAMERA_JCONFIG_INCLUDE jconfig.h ${RPICAMERA_FIND_INCLUDE})
+    find_library(RPICAMERA_LIBCAMERA_LIBRARY camera ${RPICAMERA_FIND_LIBRARY})
+    find_library(RPICAMERA_LIBCAMERA_BASE_LIBRARY camera-base ${RPICAMERA_FIND_LIBRARY})
+    find_library(RPICAMERA_JPEG_LIBRARY jpeg ${RPICAMERA_FIND_LIBRARY})
     set(RPICAMERA_USE_LIBCAMERA ON)
     foreach (RPICAMERA_NEEDED IN ITEMS RPICAMERA_LIBCAMERA_INCLUDE RPICAMERA_JPEG_INCLUDE RPICAMERA_JCONFIG_INCLUDE
              RPICAMERA_LIBCAMERA_LIBRARY RPICAMERA_LIBCAMERA_BASE_LIBRARY RPICAMERA_JPEG_LIBRARY)
