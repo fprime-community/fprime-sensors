@@ -208,8 +208,21 @@ at `stop` and `close`.
 `NoCamera`; `LIBCAMERA` fails the build when they are not found; `NONE`
 builds `NoCamera`. `RPICAMERA_SYSROOT` names a directory with the unpacked
 `libcamera-dev` and `libjpeg62-turbo-dev` packages for a build host that
-has neither installed. On Raspberry Pi OS:
-`sudo apt install libcamera-dev libjpeg62-turbo-dev`.
+has neither installed; when it is set, only that directory is searched. On
+Raspberry Pi OS: `sudo apt install libcamera-dev libjpeg62-turbo-dev`.
+
+Cross-compilation: the published `fprime-rpi-5-sysroot` holds neither
+library. With the `aarch64-clang-linux` toolchain and that sysroot, copy
+`/usr/include/libcamera`, `jpeglib.h`, `jmorecfg.h`, `jerror.h`,
+`jconfig.h` and the `libcamera`, `libcamera-base` and `libjpeg` libraries of
+the target into a directory laid out as on the target (`usr/include`,
+`usr/lib/aarch64-linux-gnu`) and generate with
+`-DRPICAMERA_BACKEND=LIBCAMERA -DRPICAMERA_SYSROOT=<directory>`. `lld`
+leaves the libraries that libcamera itself needs to the target; an image
+built this way was run on the Raspberry Pi 5. GNU `ld` (the
+`aarch64-linux` toolchain) refuses the link unless the sysroot also holds
+those libraries and a C library as new as the one libcamera was built
+against.
 
 A `NoCamera` build fails every capture with `NO_CAMERA` at `DETECT` and
 code `-ENOSYS` (-38); a detached camera gives code 0. With `AUTO`, CMake
