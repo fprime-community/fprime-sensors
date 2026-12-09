@@ -1,5 +1,6 @@
 module Rfm9X {
-    @ Register-level RFM9XHCW simulation exposed over Rfm9XManager's async
+    @ Register-level RFM9X / RFM95W (SX1276/8) LoRa simulation exposed over
+    @ Rfm9XManager's async
     @ SPI contract (request/completion port pair matching Stm32SpiDriver's
     @ spiWriteReadAsync/spiWriteReadAsyncComplete one-for-one, so this
     @ simulation wires to Rfm9XManager with no adapter, same as real hardware).

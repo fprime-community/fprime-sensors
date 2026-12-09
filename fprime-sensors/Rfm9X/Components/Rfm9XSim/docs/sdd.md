@@ -58,6 +58,59 @@ protection.
   propagation, realistic RF timing, collisions, or actual CRC calculation is
   modeled. The simulator cannot prove hardware behavior or OTA GDS framing.
 
+### Model constants
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `REGISTER_COUNT` | `0x80` | Size of the register backing store; covers every 7-bit SPI address |
+| `AIR_BUFFER_SIZE` | 2048 | Bound on buffered uplink bytes awaiting packetization |
+| `TX_QUEUE_DEPTH` | 8 | Transmitted packets held for retrieval |
+| `AIR_CLOCK_DIVISOR` | 2 | SPI byte clocks per simulated air byte |
+| `RX_INTER_PACKET_GAP` | 12 | Byte times inserted before the next queued uplink packet, standing in for the preamble/sync that precede a real LoRa frame. Re-armed when the host acknowledges `RxDone` |
+| `RSSI_READBACK` | `0x61` | Default `RegPktRssiValue`. 0x61 = 97, and the manager's conversion `-137 + reg` makes this `-40 dBm` |
+| `SNR_READBACK` | `0x00` | Default `RegPktSnrValue`; `0 / 4 = 0 dB` |
+| `REGISTER_WRITE_HISTORY_SIZE` | 64 | Bound on retained non-FIFO register writes |
+
+Both readback defaults are overridable per test with `setRssiReadback` /
+`setSnrReadback`.
+
+### White-box test API
+
+Beyond the SPI interface, `Rfm9XSimModel` exposes three accessors purely for
+unit-test assertions:
+
+- `readRegisterValue(address)` returns a stored register value. Dynamically
+  synthesized registers (`RegIrqFlags`, `RegModemStat`) are intentionally not
+  reachable this way, since they have no backing store to read.
+- `clearRegisterWriteHistory()` and `wasRegisterWritten(address, value)`
+  observe the bounded write history. This exists for transient values that a
+  later write overwrites — notably the `DBM_20` `PA_CONFIG`/`OCP`/`PA_DAC`
+  triple — which a final-state register read cannot prove were ever written.
+  FIFO data writes are excluded from the history.
+
+### Fidelity limits
+
+Two gaps matter because they are exactly the behaviors the manager was
+designed around.
+
+1. **The model cannot reproduce the condition that justifies the
+   `SignalDetected` gate.** `modemStat()` returns either `MODEM_CLEAR` or the
+   fixed bundle `RX_ONGOING | SIGNAL_DETECTED | SIGNAL_SYNCHRONIZED`, and only
+   when the mode field reads continuous RX. It can never report `RxOngoing`
+   set with `SignalDetected` clear. "RxOngoing has been observed set on an
+   idle receiver" is the stated reason the manager gates on `SignalDetected`
+   instead of `RxOngoing`, and no test can exercise that case against this
+   model.
+
+2. **The mandatory LoRa-mode-entry ordering has no regression guard.** The
+   model's `writeRegister` handler for `RegOpMode` stores the value verbatim
+   and only reacts to a change in the mode field (bits 2-0); it never
+   inspects bit 7. On real hardware `LongRangeMode` can only be changed while
+   the mode field reads `SLEEP`, which is why the manager spends three
+   separate writes entering LoRa mode. A regression that collapsed those into
+   one write, or that set bit 7 from a non-sleep mode, would still pass
+   against this model.
+
 ## Verification
 
 The standalone model tests cover register access, FIFO behavior, packet
