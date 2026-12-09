@@ -86,6 +86,12 @@ if (RPICAMERA_USE_LIBCAMERA)
         "${RPICAMERA_LIBCAMERA_INCLUDE}" "${RPICAMERA_JPEG_INCLUDE}" "${RPICAMERA_JCONFIG_INCLUDE}")
     target_link_libraries(fprime-sensors_RpiCamera_Components_RpiCameraManager PUBLIC
         "${RPICAMERA_LIBCAMERA_LIBRARY}" "${RPICAMERA_LIBCAMERA_BASE_LIBRARY}" "${RPICAMERA_JPEG_LIBRARY}")
+    if (RPICAMERA_SYSROOT)
+        # RPICAMERA_SYSROOT holds libcamera but not the libraries libcamera itself needs: those are on the
+        # target only. GNU ld otherwise fails the link on them; lld does not check them in the first place
+        target_link_options(fprime-sensors_RpiCamera_Components_RpiCameraManager INTERFACE
+            "LINKER:--allow-shlib-undefined")
+    endif()
 endif()
 
 register_fprime_ut(

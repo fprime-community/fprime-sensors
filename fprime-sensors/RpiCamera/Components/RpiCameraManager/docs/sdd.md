@@ -212,17 +212,18 @@ has neither installed; when it is set, only that directory is searched. On
 Raspberry Pi OS: `sudo apt install libcamera-dev libjpeg62-turbo-dev`.
 
 Cross-compilation: the published `fprime-rpi-5-sysroot` holds neither
-library. With the `aarch64-clang-linux` toolchain and that sysroot, copy
-`/usr/include/libcamera`, `jpeglib.h`, `jmorecfg.h`, `jerror.h`,
-`jconfig.h` and the `libcamera`, `libcamera-base` and `libjpeg` libraries of
-the target into a directory laid out as on the target (`usr/include`,
-`usr/lib/aarch64-linux-gnu`) and generate with
-`-DRPICAMERA_BACKEND=LIBCAMERA -DRPICAMERA_SYSROOT=<directory>`. `lld`
-leaves the libraries that libcamera itself needs to the target; an image
-built this way was run on the Raspberry Pi 5. GNU `ld` (the
-`aarch64-linux` toolchain) refuses the link unless the sysroot also holds
-those libraries and a C library as new as the one libcamera was built
-against.
+library. Copy `/usr/include/libcamera`, `jpeglib.h`, `jmorecfg.h`,
+`jerror.h`, `jconfig.h` and the `libcamera`, `libcamera-base` and `libjpeg`
+libraries of the target into a directory laid out as on the target
+(`usr/include`, `usr/lib/aarch64-linux-gnu`) and generate with
+`-DRPICAMERA_BACKEND=LIBCAMERA -DRPICAMERA_SYSROOT=<directory>`. The
+libraries that libcamera itself needs (`libpisp`, `libudev` and others, and
+the C library it was built against) are not copied: when `RPICAMERA_SYSROOT`
+is set the component links with `--allow-shlib-undefined`, so they are
+resolved on the target when the image starts and not checked at link time. A
+library missing on the target therefore shows as a failure to start. Images
+built this way with `aarch64-clang-linux` (with the published sysroot) and
+with `aarch64-linux` (GNU) were run on the Raspberry Pi 5.
 
 A `NoCamera` build fails every capture with `NO_CAMERA` at `DETECT` and
 code `-ENOSYS` (-38); a detached camera gives code 0. With `AUTO`, CMake
@@ -230,8 +231,7 @@ warns when it falls back to `NoCamera` in a cross-compiled build; a native
 build falls back without a warning. A deployment that flies the camera sets
 `RPICAMERA_BACKEND=LIBCAMERA` (`fprime-util generate
 -DRPICAMERA_BACKEND=LIBCAMERA`) so that missing libraries fail the build.
-Developed
-and tested with libcamera 0.7 and libjpeg-turbo 2.1 (Raspberry Pi OS
+Developed and tested with libcamera 0.7 and libjpeg-turbo 2.1 (Raspberry Pi OS
 trixie); libcamera has no stable API, so another version may need changes
 in `LibcameraCamera.cpp`.
 
